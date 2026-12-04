@@ -1,2 +1,135 @@
-# Starstead
-Repository for the household productivity game Starstead.
+# Starstead 1.0 (alpha 5): a rebuild
+
+**New in alpha 5 (building and decorating):**
+- **Build mode** (B, or the hammer button): click anything you've placed to move it (M), turn it (R), paint it, share it with the family or pick it up (Delete). G turns on a grid so fences and furniture line up.
+- **Furniture**: chairs, side tables, woven rugs, bookshelves, potted ferns, floor lamps and beds, plus fence panels and paint, all made at the workbench.
+- **Paint**: eight colours for furniture, and five themes for the cottage's walls and floor.
+- **Outbuildings**: a tool shed (shelves you can share or keep private), a greenhouse (three faster beds), a sailback shelter (companions sleep there; new sailbacks come sooner) and a pond. Plan one, then the family brings materials and works on it together, stage by stage. Plans from colonists wait for an administrator's approval (Family page, or in the game).
+- **Landscaping** (Build → Ground): drag to lay gravel paths, stone paving and flower beds.
+- **Room comfort**: rugs, plants, lamps, a theme and clean surfaces make the cottage cosier. Rest in a bed once a day to learn faster for the rest of the day.
+- **Saved layouts**: save how a room is arranged and put it back that way later.
+- **Undo**: everyone can undo their own changes from Build → Changes; administrators can undo anyone's.
+- **Permissions**: Manage → People → "Can build and rearrange"; Manage → Household → "Approve new buildings".
+
+**New in alpha 4 (family and economy):**
+- **Family sessions** (Today page): start a countdown with a shared checklist and work through it together. If everything gets done, everyone who helped earns bonus minutes (set the amount in Manage → Household; 0 turns it off).
+- **Personal tasks**: your own things to keep track of. They earn no minutes, never lock play, and private ones are hidden from everyone else, administrators included.
+- **Goals**: set something you're working toward and count your way there; shared goals show on the Family page.
+- **Noticeboard** (Family page): leave notes, reply, and propose family projects for everyone to vote on.
+- **Colony tokens**, the game's own currency. They can't be bought and never turn into play time. Sell what you gather and buy seeds, alloy and basics at the **colony exchange** kiosk by the Fernwild path.
+- **Gifts, trades and requests** (Bag → Trades / Requests): give things to family, offer swaps they can accept or decline, or post a request with a token reward that's set aside until someone delivers.
+- **Family chest** in the cottage: shared storage that the workbench can draw on. Administrators can stop someone from taking things out (Manage → People).
+- **Market stalls**: craft one, place it, and set out goods with prices. Family can buy while you're away, and the tokens come straight to you.
+- **Idle pause**: after two and a half minutes without touching the game, your play-time clock stops until you're back.
+
+**New in alpha 3:** the whole valley is a 3D miniature now. The cottage is a cutaway room, like a dollhouse set: the two walls nearest you drop away so you can see in, daylight comes through the windows (brighter as you clean them), and the lamps and stove glow once the solar array is working. Rooms open a little closer than outdoor scenes, and each keeps its own zoom. The Fernwild is a forest glade with a brook, old twisted trees, giant mushrooms, ferns and glowmoths at night; trees between you and the camera fade so the view stays open.
+
+Alpha 2 made the homestead 3D: a fixed isometric camera you can turn in 90° steps, soft shadows, tilt-shift focus like a tabletop diorama, and edges that fade into hills and haze.
+
+Real responsibilities unlock a shared alien homestead. Restore it, explore the valley beyond, and earn the trust of the creatures that live there, together.
+
+This is a ground-up rebuild of the v0.10 prototype. It follows the design document's own "next action": build the smallest vertical slice of **chore-to-game access + restoration + creature discovery** and make it feel like a real game. It doesn't try to cover every system at once. The v0.10 folder is untouched; this version lives on its own and has its own save file.
+
+## Run it
+
+You need Python 3.9 or newer (macOS ships it via the Command Line Tools; `python3 --version` checks). No packages to install.
+
+**On a Mac:** double-click **Start Starstead.command**. It starts the server and opens your browser. (If macOS blocks it the first time, right-click → Open.)
+Or in Terminal, from this folder: `python3 server.py --host 0.0.0.0`
+
+**On Windows:** double-click **Start Starstead.bat**.
+
+Then open **http://localhost:8766**. The Terminal window prints the address other devices on your Wi-Fi can use (something like `http://192.168.1.20:8766`). iPads, phones and other computers on the same network can play at the same time. Keep the Terminal window open while anyone is playing; Ctrl+C stops the server.
+
+Use `python3 server.py` without `--host 0.0.0.0` to allow only this computer. Don't forward the port to the internet: this is a private home-network game, not a hardened public service.
+
+The package starts with a fresh household. The save file, `starstead.sqlite3`, is created next to `server.py` on first launch. Stop the server before copying it as a backup.
+
+## First time
+
+1. Name your household and pick an administrator PIN.
+2. **Manage → People**: add everyone, each with their own PIN. Set daily play limits and quiet hours if you want them.
+3. **Manage → Tasks**: add responsibilities. Required tasks gate Free Play; extra-credit tasks earn bonus minutes and unlock exclusive cosmetics.
+4. Everyone signs in on their own device (or switches profile on a shared one), does their tasks, and taps **Enter Starstead**.
+
+## How play time works
+
+- Each task awards a fixed number of minutes, credited once.
+- Finish every **currently active required** task and you get **Free Play** until the daily reset (4 AM by default). Otherwise, playing spends earned minutes. Earned minutes expire at the reset.
+- A task with "needs approval" only counts after an administrator or verifier approves it.
+- A task can start later in the day ("Starts at 18:00"). When it starts, Free Play pauses until it's done.
+- Anyone can **question** someone else's finished task. Unspent minutes are held until an administrator approves or reopens it. Minutes already played are never taken back.
+- Timers run on the server, so they keep going if you close the app. One timer at a time per person.
+- **Rest days** (per person) and **Household rest** (vacation) excuse required tasks without losing anything. **Pause all gameplay** stops every session immediately.
+- Your Free Play is yours: other people's unfinished chores never block it.
+
+## Playing
+
+| | Computer | Touch |
+|---|---|---|
+| Walk | Click the ground, or WASD / arrow keys | Tap the ground |
+| Walk softly (near wild creatures) | Hold Shift | "Walk softly" in a creature's panel |
+| Use / gather / go | Click it, or press E when the prompt shows | Tap it, or tap the prompt |
+| Tools | 1 hand · 2 broom · 3 scrub brush · 4 cloth · 5 scraper | Toolbelt at the bottom |
+| Scrub | Hold and drag over grime | Press and drag |
+| Show remaining dirt | H | Dirt button |
+| Bag / journal | I / J | Top-right buttons |
+| Turn the view | Q / R, or the arrow buttons up top | The arrow buttons up top |
+| Zoom | Mouse wheel, + / − | Pinch |
+| Build mode | B, or the hammer button | Hammer button |
+| While placing or moving | R turns (Shift+R the other way) · G grid · Esc cancels | Buttons in the panel |
+| Selected thing | M moves · Delete picks up | Buttons in the panel |
+
+**The homestead** is a 3D miniature: walk with WASD relative to the screen, and turn the view to reach the far side of things (the pump's rust goes all the way round). It's abandoned and grimy. Sweep pollen off the **solar panels** to bring power back (lights and lanterns work at night). Search the **salvage pile** for alloy and an old scraper. Scrape the corrosion off the **water pump** and repair it; clean water makes the scrub brush work better. Scrub the **workbench**, fix its legs, and craft lanterns, planter boxes, a bench, a feeder and a grooming comb. Place them anywhere at the homestead or in the cottage.
+
+**The cottage** is shown as a cutaway: turn the view to bring the far walls (and their windows and cobwebs) round to the back. It has filmy windows (cleaning them brightens the whole room), dust, muddy bootprints, cobwebs and an old sideboard. Dust the sideboard and it opens a close-up **restoration workshop**: wipe the grime, scrape off the cracked varnish, choose a finish and brush it on. Sweep the corner by the west window carefully, too.
+
+**The Fernwild** has amberfruit, silverleaf fiber, spindlewood and river stones, and a small herd of **sailbacks**. Each one has its own personality. Its translucent sail changes colour with its mood, and its panel shows what it's doing and why. Wild sailbacks keep their distance from strangers. Stand quietly and they'll come closer out of curiosity. Rushing at them startles them, and they remember it. Hold out amberfruit once one trusts you a little, or toss fruit and step back. When one trusts you enough it will choose you; name it and it becomes your companion. Teach it Follow, Stay and Come by rewarding it right after it obeys. When you bond with one, a new wild sailback wanders into the valley a little later.
+
+Everything is shared: what one person cleans, the whole family sees cleaned. The **Chronicle** records what really happened, chores and adventures, with before-and-after pictures of restorations. Planetary days pass only while someone in the household is playing, so nothing decays or regrows while you're away.
+
+## What's in this slice, and what isn't
+
+In: individual accounts and PINs, administrator and verifier roles, required/optional/claimable/rotating tasks, daily/weekday/one-off schedules, later-in-the-day activation, fixed rewards, server-side timers (full / early / partial), steps with optional partial credit, approval and disputes, task proposals from anyone, Free Play and earned play, daily reset and expiry, daily caps, quiet hours, rest days, household rest and pause, voluntary-chore cosmetics, a household chronicle, character appearance and backgrounds, practice-based skills with diminishing returns and emergent titles, three 3D miniature scenes, real-time movement with pathfinding, depth and lighting, day/night and weather, grime you scrub away with tool-specific results, a three-stage furniture restoration, repairs, gathering and regrowth, crafting and placement, planters, one deeply simulated creature species with taming, bonding, companions and training, discoveries and lore, shared multiplayer with live positions, synthesized sound and music.
+
+Not yet (see the design doc's later phases, and v0.10 for prototypes of several): more regions (ruins, caves, coast, reef), more species and breeding/genetics, machines and automation, expedition survival, tactical encounters, NPC requests, competitions and leaderboards, connected households, real recorded audio and hand-painted sprite sheets.
+
+## For development
+
+```
+server.py                 entry point (python3 server.py --help)
+starstead/
+  store.py                SQLite, household, members, PINs, sessions, chronicle
+  chores.py               tasks, occurrences, timers, approvals, ledger, access gate, play leases
+  world.py                the shared planet: restoration, gathering, crafting, creatures, discoveries
+  economy.py              colony tokens, the exchange, gifts, trades, family chest, stalls, requests
+  social.py               noticeboard, family work sessions, personal goals
+  build.py                placing, moving, painting, outbuildings, landscaping, themes, layouts, undo
+  content.py              all authored content (scenes, surfaces, items, recipes, species, lore)
+  web.py                  HTTP server, state view, the single /api/act endpoint
+static/
+  index.html, css/starstead.css
+  js/app.js               household app (Today, Family, Chronicle, Me, Manage)
+  js/api.js               fetch wrapper
+  js/game/game.js         engine: camera, input, movement, interactions, rendering, network
+  js/game/view3d.js       the 3D diorama: iso camera and rotation, sun/moon and shadows, tilt-shift,
+                          landscape fade, picking, grime decals, fading what's in front of you
+  js/game/models3d.js     sculpted miniatures: people, sailbacks, cottage, pump, panels, salvage, trees
+  js/vendor/three.min.js  three.js r187 (MIT, see three-LICENSE.txt), bundled so it works offline
+  js/game/draw.js         procedural illustration for the 2D scenes: people, sailbacks, props, icons
+  js/game/grime.js        scrubbable grime surfaces (hi-res masks synced as coarse cells)
+  js/game/creature.js     the creature mind: drives, comfort distance, memories, commands
+  js/game/nav.js          walkable areas, depth scale, A* pathfinding
+  js/game/fx.js           particles, time of day, lighting, rain
+  js/game/audio.js        Web Audio synth: ambience, music, effects
+  js/game/hud.js          game HUD and panels
+tests/                    python3 -m unittest discover -s tests
+```
+
+Design rules the code enforces: the server owns everything durable (balances, items, dirt, trust, bonds) and the browser only renders and proposes. All writes go through one lock and one transaction, so credit and items can't be duplicated. Rewards credit once through an append-only ledger. World time only advances during active household play. Creature behaviour runs on one "scene host" browser per scene and is published to the others; the server validates what creatures did (it won't accept "ate from your hand" unless you really held fruit out).
+
+Run the tests with `python3 -m unittest discover -s tests` (61 tests, including the design doc's acceptance criteria and a real-HTTP run). `STARSTEAD_DEBUG=1` enables a test-only `g_debug` action used by browser playtests; leave it off for real play.
+
+Decisions made for this slice (the design doc listed them as open): browser game on a home-network Python server; the 4 AM reset in the household's time zone; a planetary day of about 17 real minutes of active play with short nights; scenes are 3D with ground coordinates at 40 units to the metre (homestead and Fernwild 1000×800, the cottage room 480×340); grime stored as coarse cells per surface; creature simulation hosted by one browser per scene.
+
+3D notes: the homestead needs WebGL, which every current browser has (if hardware acceleration is switched off, the game says so). It lowers its own resolution on slower machines to stay smooth. Saves from earlier alphas move over automatically: unfinished grime in re-laid scenes starts fresh on the new 3D surfaces, finished work stays finished, and anything placed where a wall or tree now stands goes back to its owner's bag. The restoration close-up for the sideboard is still a flat painted workbench view.
