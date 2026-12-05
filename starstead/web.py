@@ -16,8 +16,12 @@ from . import VERSION
 from . import chores as K
 from . import content as C
 from . import economy as E
+from . import cooking as Cook
+from . import creature_care as Care
+from . import farming as F
 from . import social as S
 from . import world as W
+from . import workshop as Shop
 from . import build as B
 from .store import ActionError, clean_text, open_store, parse_hhmm
 
@@ -118,6 +122,7 @@ def state(st, me):
         "coins": W.player(st, me["id"])["coins"],
         "worldObjects": W.world(st)["objects"],
         "appearanceOptions": C.APPEARANCE_OPTIONS,
+        "appearanceSliders": C.APPEARANCE_SLIDERS,
         "plans": B.pending_plans(st),
     }
 
@@ -300,6 +305,8 @@ def act(st, me, op, data, client_key):
     elif op == "occ_excuse":
         K.excuse(st, me, oid(), bool(g("on", True)), g("note", ""))
     elif op == "appearance":
+        if g("member_id", me["id"]) != me["id"]:
+            raise ActionError("The active profile changed. Open Appearance again to edit this profile.", 409)
         W.appearance(st, me, data)
     elif op == "background":
         W.choose_background(st, me, g("key"))
@@ -341,13 +348,18 @@ def act(st, me, op, data, client_key):
         B.approve(st, me, g("sid"), bool(g("yes", True)))
     # ---------------- play session
     elif op == "play_start":
+        # Checkpoint the clock before opening a lease, so offline time stays offline.
+        K.world_clock(st, W.world(st))
         a = K.play_start(st, me)
         return {"access": a, "enter": W.enter(st, me), "content": C.client_content(),
                 "serverTime": st.now()}, None
     elif op == "play_beat":
+        w = W.world(st)
+        K.world_clock(st, w)
         a, stopped = K.play_beat(st, me, paused=bool(g("paused")))
         if stopped:
             W.leave(st, me)
+            W.save_world(st, w, bump=False)
         else:
             W.persist_position(st, me)
         return {"access": a, "stopped": stopped, "serverTime": st.now()}, None
@@ -373,6 +385,8 @@ def _game(st, me, op, data):
         out = {"live": W.live_view(st, me)}
         if g("rev") != w["rev"]:
             out["world"] = W.world_view(st, w, g("known") or {})
+        elif g("farmTime") != w["clock"]["t"]:
+            out["live"]["farming"] = F.view(w)
         return out
     if op == "g_world":
         return {"world": W.world_view(st, W.world(st), g("known") or {})}
@@ -384,7 +398,11 @@ def _game(st, me, op, data):
         "g_repair": lambda: W.repair(st, me, g("object")),
         "g_gather": lambda: W.gather(st, me, g("node")),
         "g_floorboard": lambda: W.open_floorboard(st, me),
-        "g_craft": lambda: W.craft(st, me, g("recipe")),
+        "g_craft": lambda: W.craft(st, me, g("recipe"), g("station")),
+        "g_tool_research": lambda: Shop.research(st, me),
+        "g_tool_service": lambda: Shop.service(st, me, g("tool"), g("action")),
+        "g_cook": lambda: Cook.cook(st, me, g("recipe")),
+        "g_eat": lambda: Cook.eat(st, me, g("item")),
         "g_place": lambda: B.place(st, me, g("item"), g("x", 0), g("y", 0), g("rot", 0)),
         "g_pickup": lambda: B.pickup(st, me, g("pid")),
         "g_move": lambda: B.move(st, me, g("pid"), g("x", 0), g("y", 0), g("rot")),
@@ -407,10 +425,13 @@ def _game(st, me, op, data):
         "g_layout_apply": lambda: B.layout_apply(st, me, g("idx")),
         "g_layout_delete": lambda: B.layout_delete(st, me, g("idx")),
         "g_tend": lambda: W.tend(st, me, g("pid"), g("action"), g("n", 1)),
+        "g_till": lambda: F.till(st, me, g("cell")),
+        "g_farm": lambda: F.tend(st, me, g("target"), g("id"), g("action"), g("seed"), g("idx")),
         "g_offer": lambda: W.offer(st, me, data),
         "g_cancel_offer": lambda: W.cancel_offer(st, me),
         "g_publish": lambda: W.publish(st, me, data),
         "g_bond": lambda: W.bond(st, me, g("cid"), g("name")),
+        "g_companion_care": lambda: Care.act(st, me, g("cid"), g("action")),
         "g_command": lambda: W.command(st, me, g("cid"), g("cmd")),
         "g_praise": lambda: W.praise(st, me, g("cid"), bool(g("treat"))),
         "g_groom": lambda: W.groom(st, me, g("cid")),

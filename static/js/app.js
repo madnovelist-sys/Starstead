@@ -2,6 +2,7 @@
 import { api } from "./api.js";
 import * as D from "./game/draw.js";
 import { Game } from "./game/game.js";
+import { AvatarPreview, paintPortrait } from "./game/avatar_preview.js";
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -39,32 +40,40 @@ class App {
     this.root.addEventListener("click", (e) => this.onClick(e));
     document.addEventListener("click", (e) => { if (e.target.closest("#modal-root")) this.onClick(e); });
     this.root.addEventListener("change", (e) => this.onChange(e));
+    this.root.addEventListener("input", (e) => this.onInput(e.target));
     setInterval(() => this.tick(), 1000);
-    setInterval(() => { if (!this.game?.running && this.state?.me && !document.hidden && !$("#modal-root").children.length) this.refresh(); }, 15000);
+    setInterval(() => {
+      if (!this.game?.running && this.state?.me && !document.hidden && !$("#modal-root").children.length && !this.root.querySelector(".creator :focus")) this.refresh();
+    }, 15000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden && !this.game?.running) this.refresh(); });
     this.refresh();
   }
 
   async refresh() {
     try {
-      this.state = await api.state();
+      this.setState(await api.state());
       this.render();
     } catch (e) {
       this.root.innerHTML = `<div class="auth"><div class="auth-card"><h1>Starstead</h1><p class="lead">${esc(e.message)}</p><button class="btn primary" data-act="reload">Try again</button></div></div>`;
     }
   }
 
+  setState(state) {
+    if (state.me?.id !== this.state?.me?.id) this.draft = null;
+    this.state = state;
+  }
+
   async act(op, data = {}, msg) {
     try {
       const r = await api.act(op, data);
-      if (r.state) this.state = r.state;
-      if (r.logout) { this.state = await api.state(); }
+      if (r.state) this.setState(r.state);
+      if (r.logout) this.setState(await api.state());
       this.render();
       if (msg) toast(msg);
       return r;
     } catch (e) {
       toast(e.message, true);
-      if (e.status === 401) this.refresh();
+      if (e.status === 401 || (op === "appearance" && e.status === 409)) this.refresh();
       return null;
     }
   }
@@ -112,13 +121,30 @@ class App {
   }
 
   paint() {
-    document.querySelectorAll("canvas[data-look]").forEach((c) => { try { D.portrait(c, JSON.parse(c.dataset.look)); } catch (e) {} });
+    document.querySelectorAll("canvas[data-look]").forEach((c) => {
+      try { const look = JSON.parse(c.dataset.look); if (!paintPortrait(c, look)) D.portrait(c, look); } catch (e) {}
+    });
     const fig = $("#figure");
     if (fig) {
-      cancelAnimationFrame(this.figRaf);
-      const loop = (t) => { if (!document.body.contains(fig)) return; D.figure(fig, this.draft || this.state.me.player.appearance, t / 1000); this.figRaf = requestAnimationFrame(loop); };
-      this.figRaf = requestAnimationFrame(loop);
+      if (this.avatarPreview === undefined) {
+        try { this.avatarPreview = new AvatarPreview(); }
+        catch { this.avatarPreview = null; }
+      }
+      if (this.avatarPreview) fig.replaceWith(this.avatarPreview.canvas);
+      this.drawAvatar();
     }
+  }
+
+  drawAvatar() {
+    const look = this.draft || this.state.me.player.appearance;
+    const angle = this.avatarAngle ?? -22;
+    if (this.avatarPreview) this.avatarPreview.draw(look, angle, this.avatarCloseup);
+    else D.figure($("#figure"), look, 0, { angle, closeup: this.avatarCloseup });
+  }
+
+  setAvatarChoice(key, value) {
+    this.draft = { ...(this.draft || this.state.me.player.appearance), [key]: value };
+    $('[data-act="saveLook"]').disabled = !!this.savingLook;
   }
 
   // ------------------------------------------------------------------ setup & login
@@ -178,7 +204,7 @@ class App {
         const r = await api.act("login", { member_id: this.pinFor, pin });
         this.pinFor = null; this.pin = "";
         window.removeEventListener("keydown", this.pinKeys);
-        this.state = r.state;
+        this.setState(r.state);
         this.page = "today";
         this.render();
         return;
@@ -504,8 +530,17 @@ class App {
   page_me() {
     const s = this.state, me = s.me, p = me.player;
     const look = this.draft || p.appearance;
-    const opts = s.appearanceOptions || { skin: ["#f3d3b5", "#e0b08a", "#c38a62", "#94613f", "#6b4330"], hair: ["#2b211c", "#5a3a26", "#9c5945", "#c9a063", "#e8dcc2", "#3d4e6b"], style: ["short", "long", "curly", "bun"], jacket: ["#c9764a", "#4f7f86", "#6f8f5c", "#8a6aa8", "#c99a3e", "#b5545a"] };
-    const sw = (key) => `<div class="swatches">${opts[key].map((c) => `<button class="swatch ${look[key] === c ? "on" : ""}" style="background:${c}" data-look="${key}" data-val="${c}" aria-label="${key} ${c}"></button>`).join("")}</div>`;
+    const opts = s.appearanceOptions;
+    const labels = { "field-jacket": "Field jacket", "work-vest": "Canvas vest", overshirt: "Work overshirt",
+      work: "Work trousers", patched: "Patched trousers", trail: "Trail trousers", "lace-up": "Lace-up boots", riding: "Riding boots" };
+    const colors = { skin: ["Fair", "Warm light", "Tan", "Brown", "Deep brown"],
+      hair: ["Black", "Brown", "Auburn", "Blond", "Silver", "Slate"], jacket: ["Rust", "Teal", "Moss", "Heather", "Ochre", "Brick"] };
+    const sw = (key, label) => `<div class="label">${label}</div><div class="swatches" role="group" aria-label="${label}">${opts[key].map((color, i) =>
+      `<button type="button" class="swatch ${look[key] === color ? "on" : ""}" style="background:${color}" data-look="${key}" data-val="${color}" aria-pressed="${look[key] === color}" aria-label="${label} ${colors[key][i]}"></button>`).join("")}</div>`;
+    const choice = (key, label) => `<label class="field"><span>${label}</span><select class="input" data-look-choice="${key}">
+      ${opts[key].map((value) => `<option value="${value}" ${value === look[key] ? "selected" : ""}>${labels[value] || (value[0].toUpperCase() + value.slice(1).replaceAll("-", " "))}</option>`).join("")}</select></label>`;
+    const sliders = Object.entries(s.appearanceSliders).map(([key, label]) => `<label class="avatar-range"><span>${label}</span>
+      <input type="range" min="0" max="100" value="${look[key]}" data-look-range="${key}"><output>${look[key]}</output></label>`).join("");
     const cosmetics = [{ id: "", name: "None", needs: 0 }, { id: "scarf", name: "Starlight scarf", needs: 1 }, { id: "hat", name: "Wayfarer hat", needs: 3 }, { id: "glowmoth", name: "Pet glowmoth", needs: 6 }];
     const done = me.optionalDone;
     const skillNames = { restoration: "Restoration", foraging: "Foraging", crafting: "Crafting", husbandry: "Husbandry", exploration: "Exploration" };
@@ -515,14 +550,22 @@ class App {
     }).join("");
     const backgrounds = { restorer: ["Restorer", "You grew up fixing what others threw away."], naturalist: ["Naturalist", "Field notebooks, muddy boots and patience."], engineer: ["Engineer", "Every machine is a puzzle that wants solving."], forager: ["Forager", "You know which fruit is sweet and which bites back."] };
     return `<div class="page-head"><div><div class="eyebrow">Your colonist</div><h1>${esc(me.name)}</h1><p>${p.titles?.length ? esc(p.titles.join(" · ")) : "Titles appear as your skills grow through practice."}</p></div></div>
-      <div class="grid-2">
-        <section class="card"><div class="card-head"><h2>Appearance</h2>${this.draft ? `<button class="btn small primary" data-act="saveLook">Save look</button>` : ""}</div>
-          <div class="creator"><div class="creator-stage"><canvas id="figure" width="440" height="586"></canvas></div>
-          <div><div class="label">Skin</div>${sw("skin")}<div class="label">Hair</div>${sw("hair")}
-            <div class="label">Hairstyle</div><div class="seg" style="margin-bottom:12px">${opts.style.map((v) => `<button class="${look.style === v ? "on" : ""}" data-look="style" data-val="${v}">${v[0].toUpperCase() + v.slice(1)}</button>`).join("")}</div>
-            <div class="label">Jacket</div>${sw("jacket")}
-            <div class="label" style="margin-top:6px">Earned extras</div>
+      <div class="grid-2 profile-grid">
+        <section class="card"><div class="card-head"><h2>Appearance</h2></div>
+          <div class="creator"><div class="creator-visual">
+            <div class="creator-stage"><canvas id="figure" width="480" height="640" aria-label="Avatar preview"></canvas></div>
+            <div class="seg creator-frame" aria-label="Preview framing">
+              <button type="button" class="${this.avatarCloseup ? "" : "on"}" data-preview-frame="body" aria-pressed="${!this.avatarCloseup}">Full body</button>
+              <button type="button" class="${this.avatarCloseup ? "on" : ""}" data-preview-frame="face" aria-pressed="${!!this.avatarCloseup}">Face</button>
+            </div>
+            <label class="creator-angle"><span>Rotate preview</span><input type="range" min="-180" max="180" value="${this.avatarAngle ?? -22}" data-preview-angle></label>
+            <button class="btn small primary creator-save" data-act="saveLook" ${this.draft && !this.savingLook ? "" : "disabled"}>${this.savingLook ? "Saving…" : "Save look"}</button>
+          </div><div class="creator-controls">
+            <fieldset><legend>Body, face, and hair</legend>${choice("gender", "Gender")}${sw("skin", "Skin tone")}${sw("hair", "Hair color")}${choice("style", "Hairstyle")}${sliders}</fieldset>
+            <fieldset><legend>Clothing</legend>${choice("top", "Top")}${sw("jacket", "Top color")}${choice("trousers", "Trousers")}${choice("boots", "Boots")}</fieldset>
+            <fieldset><legend>Earned extras</legend>
             ${cosmetics.map((c) => { const ok = done >= c.needs; return `<div class="cosmetic"><span class="lock">${ok ? (look.cosmetic === c.id ? "✦" : "○") : "🔒"}</span><div style="flex:1"><b>${esc(c.name)}</b><div class="muted small">${c.needs ? (ok ? "Unlocked by extra chores" : `${c.needs - done} more extra-credit task${c.needs - done === 1 ? "" : "s"} to unlock`) : "Plain and simple"}</div></div>${ok ? `<button class="btn tiny ${look.cosmetic === c.id ? "primary" : ""}" data-look="cosmetic" data-val="${c.id}">${look.cosmetic === c.id ? "Wearing" : "Wear"}</button>` : ""}</div>`; }).join("")}
+            </fieldset>
           </div></div></section>
         <div class="stack">
           <section class="card"><div class="card-head"><h2>Skills</h2></div>${skills}<p class="muted small" style="margin:8px 0 0">Skills grow by doing. Repeating the same easy thing teaches less and less, so try new things.</p></section>
@@ -725,14 +768,23 @@ class App {
     if (mt) { this.manageTab = mt.dataset.mtab; return this.render(); }
     const fl = t.closest("[data-filter]");
     if (fl) { this.filter = fl.dataset.filter; return this.render(); }
+    const frame = t.closest("[data-preview-frame]");
+    if (frame) {
+      this.avatarCloseup = frame.dataset.previewFrame === "face";
+      for (const choice of this.root.querySelectorAll("[data-preview-frame]")) {
+        choice.classList.toggle("on", choice === frame);
+        choice.setAttribute("aria-pressed", String(choice === frame));
+      }
+      return this.drawAvatar();
+    }
     const lk = t.closest("[data-look]");
-    if (lk && lk.tagName === "BUTTON") { this.draft = { ...(this.draft || this.state.me.player.appearance), [lk.dataset.look]: lk.dataset.val }; return this.render(); }
+    if (lk && lk.tagName === "BUTTON") { this.setAvatarChoice(lk.dataset.look, lk.dataset.val); return this.render(); }
     const b = t.closest("[data-act]");
     if (!b) return;
     const id = Number(b.dataset.id);
     switch (b.dataset.act) {
       case "reload": return this.refresh();
-      case "logout": this.chronicle = null; return this.act("logout");
+      case "logout": this.chronicle = this.draft = null; return this.act("logout");
       case "pinback": this.pinFor = null; window.removeEventListener("keydown", this.pinKeys); return this.renderLogin();
       case "play": return this.play();
       case "complete": {
@@ -760,7 +812,21 @@ class App {
       case "newMember": return this.memberEditor(null);
       case "editMember": return this.memberEditor(this.state.members.find((m) => m.id === id));
       case "rest": return this.act("member_update", { id, rest_today: b.dataset.on === "1" }, b.dataset.on === "1" ? "Rest day set. Required tasks are excused today." : "Rest day ended.");
-      case "saveLook": { const r = await this.act("appearance", this.draft, "Looking good."); if (r) this.draft = null; this.render(); return; }
+      case "saveLook": {
+        const edits = this.draft;
+        if (!edits || this.savingLook) return;
+        this.savingLook = true;
+        b.disabled = true;
+        b.textContent = "Saving…";
+        try {
+          const r = await this.act("appearance", { ...edits, member_id: this.state.me.id }, "Looking good.");
+          if (r && this.draft === edits) this.draft = null;
+        } finally {
+          this.savingLook = false;
+          this.render();
+        }
+        return;
+      }
       case "background": return this.act("background", { key: b.dataset.key }, "Background chosen.");
       case "hideguide": return this.act("guide", { hidden: true });
       case "more": return this.loadChronicle(this.chronicle[this.chronicle.length - 1].id);
@@ -783,10 +849,25 @@ class App {
 
   async onChange(e) {
     const t = e.target;
+    if (t.dataset.lookChoice) {
+      this.setAvatarChoice(t.dataset.lookChoice, t.value);
+      return this.drawAvatar();
+    }
     if (t.dataset.sub) return this.act("occ_subtask", { id: Number(t.dataset.sub), index: Number(t.dataset.index), done: t.checked });
     if (t.dataset.stick) return this.act("session_tick", { index: Number(t.dataset.stick), done: t.checked });
     if (t.dataset.hset) return this.act("household_update", { [t.dataset.hset]: t.checked }, "Saved.");
     if (t.dataset.setting) return this.act("member_update", { id: this.state.me.id, [t.dataset.setting]: t.checked });
+  }
+
+  onInput(t) {
+    if (t.dataset.lookRange) {
+      this.setAvatarChoice(t.dataset.lookRange, Number(t.value));
+      t.parentElement.querySelector("output").value = t.value;
+      this.drawAvatar();
+    } else if (t.hasAttribute("data-preview-angle")) {
+      this.avatarAngle = Number(t.value);
+      this.drawAvatar();
+    }
   }
 
   tick() {
@@ -853,7 +934,7 @@ document.addEventListener("submit", async (e) => {
   const fd = Object.fromEntries(new FormData(f));
   const app = window.starstead;
   if (f.dataset.form === "setup") {
-    try { const r = await api.act("setup", fd); app.state = r.state; app.page = "today"; app.render(); toast("Welcome to Starstead!"); }
+    try { const r = await api.act("setup", fd); app.setState(r.state); app.page = "today"; app.render(); toast("Welcome to Starstead!"); }
     catch (err) { toast(err.message, true); }
   } else if (f.dataset.form === "pin") {
     if (await app.act("member_update", { id: app.state.me.id, pin: fd.pin, old_pin: fd.old_pin }, "PIN changed.")) f.reset();

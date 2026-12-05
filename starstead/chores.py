@@ -610,13 +610,23 @@ def _charge(st, member_id):
     st.run("UPDATE leases SET charged=?, beat=? WHERE member_id=?", (now, now, member_id))
 
 
+def _world_time(clock, now, playing):
+    elapsed = max(0.0, min(now - clock["tick"], LEASE_WINDOW)) if playing else 0.0
+    return clock["t"] + elapsed
+
+
+def world_time(st, world):
+    """Read active planetary time between checkpoints without writing the clock."""
+    now = st.now()
+    playing = st.one("SELECT 1 FROM leases WHERE paused=0 AND beat>=? LIMIT 1", (now - LEASE_WINDOW,))
+    return _world_time(world["clock"], now, playing)
+
+
 def world_clock(st, world):
     """Advance planetary time by real active household seconds (never multiplied by players)."""
     clock = world.setdefault("clock", {"t": 0.0, "tick": st.now()})
     now = st.now()
-    live = [l for l in active_leases(st) if not l["paused"]]
-    if live:
-        clock["t"] = clock["t"] + max(0.0, min(now - clock["tick"], LEASE_WINDOW))
+    clock["t"] = _world_time(clock, now, any(not lease["paused"] for lease in active_leases(st)))
     clock["tick"] = now
     return clock["t"]
 

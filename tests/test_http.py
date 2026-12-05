@@ -89,6 +89,17 @@ class HttpTests(unittest.TestCase):
         self.assertIn("javascript", ctype)
         code, ctype, _ = self.get(admin, "/art/forest.webp")
         self.assertEqual(ctype, "image/webp")
+        for asset, expected in [
+            ("illustrated-field-atlas.png", "image/png"),
+            ("illustrated-grove-atlas.png", "image/png"),
+            ("illustrated-fernwild.jpg", "image/jpeg"),
+            ("illustrated-homestead.jpg", "image/jpeg"),
+            ("illustrated-workshop.jpg", "image/jpeg"),
+        ]:
+            with self.subTest(asset=asset):
+                code, ctype, body = self.get(admin, f"/art/{asset}")
+                self.assertEqual((code, ctype), (200, expected))
+                self.assertGreater(len(body), 0)
         with self.assertRaises(urllib.error.HTTPError):
             self.get(admin, "/../starstead/store.py")
         # logout clears the session

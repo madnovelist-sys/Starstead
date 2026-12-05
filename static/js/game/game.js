@@ -11,6 +11,8 @@ import { View3D } from "./view3d.js";
 import * as G from "./buildgeo.js";
 import { BuildMode } from "./buildmode.js";
 
+const WORKSHOP_ART = "/art/illustrated-workshop.jpg";
+
 const CLEAN_TOOLS = ["broom", "scrub", "cloth", "scraper"];
 const DAY_SECONDS = 840, NIGHT_SECONDS = 200, CYCLE = DAY_SECONDS + NIGHT_SECONDS, START_OFFSET = 180;
 const planetMinutes = (t) => { const u = (((t + START_OFFSET) % CYCLE) + CYCLE) % CYCLE; return u < DAY_SECONDS ? 360 + u : (1200 + (u - DAY_SECONDS) * 3) % 1440; };
@@ -22,7 +24,8 @@ const IDLE_MS = 150000;   // two and a half minutes without input pauses the pla
 
 const OBJECT_BOX = {
   pump: [616, 286, 684, 366], workbench: [136, 392, 274, 462], solar: [418, 230, 574, 306],
-  sideboard: [432, 210, 592, 280], floorboard: [106, 526, 194, 558], exchange: [0, 0, 1, 1], chest: [0, 0, 1, 1],
+  sideboard: [432, 210, 592, 280], stove: [446, 40, 520, 100], floorboard: [106, 526, 194, 558],
+  exchange: [0, 0, 1, 1], chest: [0, 0, 1, 1],
 };
 const EXIT_BOX = { cottage_door: [220, 234, 274, 326] };
 
@@ -95,7 +98,7 @@ export class Game {
     this.running = false;
     this.timers.forEach(clearInterval);
     this.unbind();
-    try { await this.flushCleaning(true); } catch (e) {}
+    try { await this.flushCleaning(); } catch (e) {}
     try { await api.act("g_pos", this.posData()); } catch (e) {}
     try { await api.act("play_stop"); } catch (e) {}
     this.audio.stop();
@@ -107,7 +110,7 @@ export class Game {
   }
 
   loadImages() {
-    const list = Object.values(this.content.scenes).map((s) => s.image);
+    const list = [...Object.values(this.content.scenes).map((s) => s.image), WORKSHOP_ART];
     return Promise.all(list.map((src) => new Promise((res) => {
       if (this.images[src]) return res();
       const img = new Image();
@@ -261,6 +264,7 @@ export class Game {
     const foundBefore = this.world.found || {};
     const offersBefore = new Set((this.world.trades || []).map((t) => t.id));
     this.world = { ...this.world, ...w };
+    if (w.farming) this.farmTime = w.time.t;
     if (w.time) this.planetT = Math.max(this.planetT || 0, w.time.t);
     if (!initial) {
       if (navSig(this.world) !== placedBefore) this.rebuildNav();
@@ -282,6 +286,11 @@ export class Game {
     this.hosts = live.hosts || {};
     this.isHost = this.hosts[this.player.scene] === this.me.id;
     this.cmds = live.cmds || [];
+    if (live.companionCare) this.world.companionCare = live.companionCare;
+    if (live.farming) {
+      this.world.farming = live.farming;
+      this.farmTime = live.time.t;
+    }
     if (typeof live.time?.t === "number" && Math.abs(live.time.t - this.planetT) > 2) this.planetT = live.time.t;
     const seen = new Set();
     for (const o of live.others || []) {
@@ -314,6 +323,13 @@ export class Game {
       }
     }
     if (this.offer && this.offer.mode === "hand" && !(pv.inv?.amberfruit > 0)) this.offer = null;
+  }
+
+  companionShelter(creature) {
+    const reach = this.content.companionCare;
+    const me = this.meState;
+    return (this.world.sites || []).find((s) => s.bp === "shelter" && s.status === "done" && s.scene === this.sceneId &&
+      dist(me.x, me.y, s.x, s.y) <= reach.shelterReach && dist(creature.x, creature.y, s.x, s.y) <= reach.restReach);
   }
 
   onFed(cid, mode) {
@@ -518,10 +534,18 @@ export class Game {
   toolOrder() { return ["hand", "broom", "scrub", "cloth", "scraper", "comb"].filter((t) => this.player.tools.includes(t)); }
   setTool(t) {
     if (!this.player.tools.includes(t)) return;
+    if (t !== this.meState.tool) this.flushCleaning();
     this.meState.tool = t;
     this.audio.click();
     if (t === "comb") this.hud.notice("Get close to your companion and press Groom in its panel.");
+    const condition = this.player.toolCondition?.[t];
+    if (condition) {
+      const quality = condition.quality === "reinforced" ? "Reinforced" : "Standard";
+      const repairHint = condition.percent < 25 ? " Repair it at the workbench." : "";
+      this.hud.notice(`${this.content.tools[t].name} · ${quality} · ${Math.round(condition.percent)}% condition.${repairHint}`);
+    }
   }
+  toolEfficiency(tool) { return this.player.toolCondition?.[tool]?.power ?? 1; }
   toggleDirt() { this.showDirt = !this.showDirt; this.hud.setDirt(this.showDirt); }
 
   walkTo(x, y, pending = null) {
@@ -569,6 +593,11 @@ export class Game {
       const s = this.scaleAt(p.y);
       out.push({ kind: "placed", id: p.id, x: p.x, y: p.y, stand: this.is3d ? toward(p.x, p.y, 34) : [p.x, p.y + 30 * s], box: [p.x - 36 * s, p.y - 66 * s, p.x + 36 * s, p.y + 6], label: C.items[p.kind].name, placed: p });
     }
+    if (sc === "homestead") for (const [id, p] of Object.entries(W.farming?.plots || {})) {
+      const r = C.groundCell / 2;
+      out.push({ kind: "plot", id, x: p.x, y: p.y, stand: [p.x, p.y],
+        box: [p.x - r, p.y - r, p.x + r, p.y + r], label: "Garden square" });
+    }
     for (const st of W.sites || []) if (st.scene === sc) {
       const name = C.blueprints[st.bp].name;
       out.push({ kind: "site", id: st.id, x: st.x, y: st.y, stand: this.siteStand(st), box: [st.x - 60, st.y - 90, st.x + 60, st.y + 10], label: st.status === "done" ? name : `${name} (${st.status === "planned" ? "planned" : "being built"})`, site: st });
@@ -582,7 +611,7 @@ export class Game {
 
   interactableAt(x, y) {
     const list = this.interactables();
-    const order = { creature: 0, placed: 1, object: 2, node: 2, exit: 3 };
+    const order = { creature: 0, placed: 1, plot: 2, site: 2, object: 2, node: 2, exit: 3 };
     let best = null, bestScore = Infinity;
     for (const it of list) {
       const [x0, y0, x1, y1] = it.box;
@@ -639,6 +668,11 @@ export class Game {
     const go = (label) => ({ label, buttons: [{ a: "interact", label: "Go", key: "E" }] });
     const btn = (label, a = "interact", data) => ({ a, label, key: "E", data });
     if (it.kind === "exit") return { label: it.label, buttons: [btn("Go")] };
+    if (it.kind === "plot") {
+      const p = W.farming?.plots?.[it.id];
+      const label = p?.crop ? C.items[p.crop].name : it.label;
+      return { label, hint: p?.ready ? "Ready to harvest" : "", buttons: [btn("Tend", "panel", { kind: "farm", arg: `plot:${it.id}` })] };
+    }
     if (it.kind === "creature") {
       const rec = W.creatures[it.id];
       return { label: rec?.name ? `${rec.name}` : "A wild sailback", hint: rec?.owner ? "" : "Move slowly near it.", buttons: [{ a: "creature", label: rec?.owner === this.me.id ? "Companion" : "Observe", key: "E", data: { cid: it.id } }] };
@@ -660,22 +694,27 @@ export class Game {
       return { label: spec.name, buttons: [{ a: "siteopen", label: st.bp === "greenhouse" ? "Tend the beds" : st.bp === "shed" ? "Open the shelves" : "Look", key: "E", data: { sid: st.id } }] };
     }
     if (it.kind === "placed") {
-      const p = it.placed, s = this.planetT;
+      const p = it.placed;
       const own = p.owner === this.me.id || this.me.role === "admin";
       const pick = own ? [{ a: "pickup", label: "Pick up", alt: true, data: { pid: p.id } }] : [];
       if (p.kind === "planter") {
-        const planted = p.data.planted;
-        if (planted === null || planted === undefined) return { label: "Planter box", hint: inv.seed ? "" : "Needs an amberfruit seed.", buttons: [{ a: "tend", label: "Plant seed", key: "E", data: { pid: p.id, action: "plant" }, disabled: !inv.seed }, ...pick] };
-        const left = 240 - (s - planted);
-        if (left > 0) return { label: "Amberfruit growing", hint: `Ripe in about ${Math.ceil(left / 60)} min of play.`, buttons: [] };
-        return { label: "Ripe amberfruit!", buttons: [{ a: "tend", label: "Harvest", key: "E", data: { pid: p.id, action: "harvest" } }] };
+        const soil = W.farming?.planters?.[p.id];
+        const label = soil?.crop ? C.items[soil.crop].name : "Planter box";
+        return { label, hint: soil?.ready ? "Ready to harvest" : "", buttons: [
+          btn("Tend", "panel", { kind: "farm", arg: `planter:${p.id}` }), ...(soil?.crop ? [] : pick),
+        ] };
       }
       if (p.kind === "stall") return { label: own && p.owner === this.me.id ? "Your market stall" : `${this.nameOf(p.owner)}'s stall`, hint: `${(p.data.goods || []).length} thing(s) for sale`, buttons: [{ a: "panel", label: p.owner === this.me.id ? "Manage" : "Browse", key: "E", data: { kind: "stall", arg: p.id } }, ...pick] };
+      if (p.kind === "loom") return { label: "Handloom", buttons: [btn("Weave", "panel", { kind: "loom", arg: p.id }), ...pick] };
       if (p.kind === "bed") {
         const rested = this.player.rested?.day === this.player.daily?.day;
         return { label: "Bed", hint: rested ? "You've rested today." : `Room: ${W.comfort?.tier || "Bare"}`, buttons: [{ a: "rest", label: "Rest", key: "E", data: { pid: p.id }, disabled: rested }, ...pick] };
       }
-      if (p.kind === "feeder") return { label: `Feeder (${p.data.stock || 0}/10)`, buttons: [{ a: "tend", label: "Stock with amberfruit", key: "E", data: { pid: p.id, action: "stock", n: Math.min(inv.amberfruit || 0, 10) }, disabled: !inv.amberfruit }, ...pick] };
+      if (p.kind === "feeder") {
+        const stock = p.data.stock || 0, n = Math.min(inv.amberfruit || 0, 10 - stock);
+        return { label: `Feeder (${stock}/10)`, hint: "Hungry companions can eat here.", buttons: [
+          { a: "tend", label: "Stock with amberfruit", key: "E", data: { pid: p.id, action: "stock", n }, disabled: n <= 0 }, ...pick] };
+      }
       return { label: it.label, hint: p.kind === "lantern" ? (W.objects.solar?.powered ? "Glows after dark." : "Needs power from the solar array.") : "", buttons: pick };
     }
     // objects
@@ -696,6 +735,11 @@ export class Game {
       return { label: "Fix the workbench legs", hint: "2 spindlewood from the Fernwild", buttons: [{ a: "repair", label: "Repair", key: "E", data: { obj: "workbench" }, disabled: !ok }] };
     }
     if (it.id === "exchange") return { label: "Colony exchange", hint: "Sell what you gather. Buy seeds, alloy and basics.", buttons: [{ a: "panel", label: "Trade", key: "E", data: { kind: "exchange" } }] };
+    if (it.id === "stove") {
+      const powered = W.objects.solar?.powered;
+      return { label: "Cottage stove", hint: powered ? "Cook with produce from your bag." : "Clean the solar panels to power the stove.",
+        buttons: [btn(powered ? "Cook" : "See recipes", "panel", { kind: "cook" })] };
+    }
     if (it.id === "chest") return { label: "Family chest", hint: "Shared by everyone. The workbench can use what's inside.", buttons: [{ a: "panel", label: "Open", key: "E", data: { kind: "chest" } }] };
     if (it.id === "solar") {
       if (W.objects.solar.powered) return { label: "Solar array", hint: "Clean and charging. The homestead has power.", buttons: [] };
@@ -716,6 +760,16 @@ export class Game {
     m.pending = null;
     const W = this.world;
     if (it.kind === "exit") return this.travel(it.exit);
+    if (it.kind === "till") {
+      await this.refreshWorld();
+      const r = await this.send("g_till", { cell: it.id });
+      if (r) {
+        this.audio.craft();
+        await this.refreshWorld();
+        this.hud.open("farm", `plot:${it.id}`);
+      }
+      return;
+    }
     if (it.kind === "creature") return this.hud.open("creature", it.id);
     if (it.kind === "node") {
       if (!it.ready) { this.hud.notice("Nothing left here for now. It will grow back."); this.audio.deny(); return; }
@@ -751,7 +805,7 @@ export class Game {
       }
       return this.promptAction(it);
     }
-    if (it.kind === "placed") return this.promptAction(it);
+    if (it.kind === "placed" || it.kind === "plot") return this.promptAction(it);
     if (it.kind === "site") return this.promptAction(it);
   }
 
@@ -877,6 +931,7 @@ export class Game {
     const motion = clamp(moved / (dt * 220), 0.18, 1.3);
     const tool = m.tool;
     const water = tool === "scrub" && this.world.objects.pump?.repaired ? 1.5 : 1;
+    const efficiency = this.toolEfficiency(tool);
     const r = BRUSH[tool] || 16;
     const steps = Math.max(1, Math.ceil(moved / (r * 0.35)));
     let removed = 0;
@@ -886,7 +941,7 @@ export class Game {
       const px = st.lx + (st.x - st.lx) * (i / steps), py = st.ly + (st.y - st.ly) * (i / steps);
       for (const q of layers) {
         if (!this.is3d && !q.hitTest(px, py)) continue;
-        const power = (this.content.toolPower[q.grime]?.[tool] || 0) * water;
+        const power = (this.content.toolPower[q.grime]?.[tool] || 0) * water * efficiency;
         if (power <= 0) continue;
         removed += q.stamp(px, py, r * (q.id.startsWith("floor") || this.is3d ? 1 : 0.8), (power * 255 * dt * 3.1 * (0.3 + motion)) / steps);
       }
@@ -907,17 +962,22 @@ export class Game {
     st.lx = st.x; st.ly = st.y;
   }
 
-  async flushCleaning(final = false) {
+  async flushCleaning() {
     const all = [...(this.surfaces?.values() || []), ...(this.workshop?.layers || [])];
+    const sends = [];
     for (const s of all) {
       const cells = s.flush();
       if (!cells.length) continue;
       const data = { sid: s.id, tool: s.spec.scene === "workshop" ? this.workshop?.tool : this.meState.tool, cells };
       if (s.beforeImg && !s.beforeSent) { data.before = s.beforeImg; s.beforeSent = true; }
-      const r = await this.send("g_clean", data, true);
-      if (r?.result?.completed) this.celebrate(s, r.result.completed);
-      if (r?.result?.leveled) this.levelUp("restoration");
+      // Queue the whole batch before interaction can change the selected tool.
+      sends.push(this.send("g_clean", data, true).then((r) => {
+        if (r?.result?.completed) this.celebrate(s, r.result.completed);
+        if (r?.result?.leveled) this.levelUp("restoration");
+      }));
     }
+    await Promise.all(sends);
+    await this.queue;
   }
 
   celebrate(s, done) {
@@ -1063,7 +1123,7 @@ export class Game {
       case "jtab": this.hud.open("journal", d.tab); break;
       case "place": this.hud.close(); this.startPlacing(d.item); break;
       case "craft": {
-        const r = await this.send("g_craft", { recipe: d.recipe });
+        const r = await this.send("g_craft", { recipe: d.recipe, station: d.station || null });
         if (r) { this.audio.craft(); this.hud.notice(`Crafted: ${C.items[d.recipe].name}.`); if (r.result.leveled) this.levelUp("crafting"); }
         break;
       }
@@ -1129,7 +1189,17 @@ export class Game {
       case "panel": this.hud.open(d.kind, d.arg); break;
       case "op": {
         const r = await this.send(d.op, JSON.parse(d.args || "{}"));
-        if (r) { if (d.ok) this.hud.notice(d.ok); this.audio.pickup(); await this.refreshWorld(); this.hud.renderPanel(true); }
+        if (r) {
+          const harvest = ["g_farm", "g_tend", "g_site_bed"].includes(d.op) && r.result.got;
+          if (harvest) this.hud.notice(Object.entries(harvest).map(([k, n]) => `+${n} ${C.items[k].name}`).join(" · "));
+          else if (d.ok) this.hud.notice(d.ok);
+          if (d.op === "g_cook") {
+            this.audio.craft();
+            if (r.result.leveled) this.levelUp("crafting");
+          } else this.audio.pickup();
+          await this.refreshWorld();
+          this.hud.renderPanel(true);
+        }
         break;
       }
       case "form": return this.submitForm(d);
@@ -1151,7 +1221,7 @@ export class Game {
       ty: this.is3d && this.stroke?.point && m.act === "scrub" ? Math.round(this.stroke.point.z) : m.reach ? Math.round(m.y + m.reach[1]) : null,
       th: this.is3d && this.stroke?.point && m.act === "scrub" ? Math.round(this.stroke.point.y) : null,
       yaw: this.is3d ? Math.round((m.yaw || 0) * 100) / 100 : null,
-      rev: this.worldRev, known,
+      rev: this.worldRev, known, farmTime: this.farmTime,
     };
   }
 
@@ -1332,7 +1402,7 @@ export class Game {
     const range = this.sceneId === "fernwild" ? C.species.sailback.range : this.sceneId === "interior" ? [300, 250, 150, 80] : [560, 590, 270, 140];
     const sh = (this.world.sites || []).find((q) => q.scene === this.sceneId && q.bp === "shelter" && q.status === "done");
     const shelter = sh ? { x: sh.x, y: sh.y } : null;
-    this.creatures.update(dt, this.isHost, people, { minutes, cmds: this.cmds || [], plants, feeders, range, shelter });
+    this.creatures.update(dt, this.isHost, people, { minutes, cmds: this.cmds || [], plants, feeders, range, shelter, care: this.world.companionCare });
     if (this.is3d) for (const c of this.creatures.list.values()) {
       const sp = Math.hypot(c.vx, c.vy);
       const who = c.lookAt ? people.find((q) => q.id === c.lookAt) : null;
@@ -1399,7 +1469,7 @@ export class Game {
       this.hudT = 0.15;
       this.hud.setPlace(this.scene.name, `Day ${planetDay(this.planetT)} · ${clockText(minutes)}`, this.scene.outdoor ? wthr.label : dl.label);
       this.hud.setStatus(this.access, this.earnedLeft);
-      this.hud.setTools(this.player.tools, m.tool, this.player.appearance);
+      this.hud.setTools(this.player.tools, m.tool, this.player.appearance, this.player.toolCondition);
       this.hud.setPrompt(this.computePrompt());
       this.panelT = (this.panelT || 0) - 0.15;
       if (this.panelT <= 0 && this.hud.panel && this.hud.panel.kind !== "journal") { this.panelT = 0.5; this.hud.renderPanel(); }
@@ -1862,6 +1932,18 @@ export class Game {
     this.audio.scrub(null, 0);
   }
 
+  sideboardPass(stage, finish) {
+    if (stage === 1) {
+      return { tool: "cloth", allowed: this.player.tools.includes("cloth"), hint: "Wipe away the grime with the cloth." };
+    }
+    if (stage === 2) {
+      const allowed = this.player.tools.includes("scraper");
+      const hint = allowed ? "Scrape off the old cracked varnish." : "Find a scraper in the salvage pile at the homestead, then come back.";
+      return { tool: "scraper", allowed, hint };
+    }
+    return { tool: "finish", allowed: !!finish, hint: finish ? `Brush on the ${finish} finish.` : "Bare wood! Choose a finish:" };
+  }
+
   renderWorkshop(dt) {
     // the world behind the overlay is drawn once and then left still
     if (!this.workshop.bgDrawn) { this.render(dt); this.workshop.bgDrawn = true; }
@@ -1870,26 +1952,27 @@ export class Game {
     const [g, v, r] = w.layers;
     const stage = !g.done ? 1 : !v.done ? 2 : 3;
     const finish = this.world.objects.sideboard?.finish;
-    w.tool = stage === 1 ? "cloth" : stage === 2 ? "scraper" : "finish";
+    const pass = this.sideboardPass(stage, finish);
+    w.tool = pass.tool;
     const fin = w.el.querySelector('[data-ref="wfin"]');
     const wantFin = stage === 3 && !finish;
     if (fin.hidden === wantFin) fin.hidden = !wantFin;
     w.el.querySelectorAll("[data-s]").forEach((e) => { const n = Number(e.dataset.s); e.className = n < stage ? "done" : n === stage ? "on" : ""; });
     const hint = w.el.querySelector('[data-ref="whint"]');
-    const htext = stage === 1 ? "Wipe away the grime with the cloth." : stage === 2 ? "Scrape off the old cracked varnish." : finish ? `Brush on the ${finish} finish.` : "Bare wood! Choose a finish:";
-    if (hint.textContent !== htext) hint.textContent = htext;
+    if (hint.textContent !== pass.hint) hint.textContent = pass.hint;
     // stroke
     if (w.stroke) {
-      const target = stage === 1 ? g : stage === 2 ? v : finish ? r : null;
+      const target = pass.allowed ? w.layers[stage - 1] : null;
       const st = w.stroke;
       const moved = dist(st.x, st.y, st.lx, st.ly);
       const motion = clamp(moved / (dt * 260), 0.2, 1.3);
       let removed = 0;
       if (target) {
         const steps = Math.max(1, Math.ceil(moved / 6));
+        const efficiency = this.toolEfficiency(w.tool);
         for (let i = 1; i <= steps; i++) {
           const px = st.lx + (st.x - st.lx) * (i / steps), py = st.ly + (st.y - st.ly) * (i / steps);
-          removed += target.stamp(px, py, 34, (255 * dt * 3.8 * (0.3 + motion)) / steps);
+          removed += target.stamp(px, py, 34, (efficiency * 255 * dt * 3.8 * (0.3 + motion)) / steps);
         }
       }
       this.audio.scrub(w.tool, clamp(motion * (removed ? 1 : 0.2), 0, 1));
@@ -1901,10 +1984,10 @@ export class Game {
     // draw: a soft-focus view of the cottage behind the sideboard
     ctx.setTransform(2, 0, 0, 2, 0, 0);
     if (!w.backdrop) {
-      const img = this.images["/art/inside.webp"];
+      const img = this.images[WORKSHOP_ART];
       const small = document.createElement("canvas"); small.width = 96; small.height = 60;
       const sctx = small.getContext("2d");
-      if (img) sctx.drawImage(img, 250, 40, 520, 325, 0, 0, 96, 60);
+      if (img) sctx.drawImage(img, 0, img.height * 0.04, img.width, img.height * 0.92, 0, 0, 96, 60);
       w.backdrop = small;
     }
     ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";

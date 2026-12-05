@@ -95,6 +95,7 @@ export class CreatureSim {
       if (c.beh !== beh) { c.beh = beh; c.behT = 0; }
       c.target = target; c.why = why || null;
     };
+    const care = ctx.care?.[c.id];
     // --- commands from the companion
     for (const cmd of ctx.cmds) {
       const key = `${cmd.cid}:${cmd.t}`;
@@ -157,6 +158,10 @@ export class CreatureSim {
       if (home && c.beh !== "sleep" && Math.hypot(home.x - c.x, home.y - c.y) > 30) { set("wander", home); return; }
       set("sleep", null); return;
     }
+    if (care && rec.cmd !== "stay" && !owner?.moving && care.fullness <= this.game.content.companionCare.feederFullness) {
+      const feeder = this.feederTarget(c, ctx.feeders);
+      if (feeder) { set("feeder", feeder); return; }
+    }
     // --- companion behaviour
     if (rec.owner && owner && !c.pendingCmd?.waiting) {
       if (rec.cmd === "stay") {
@@ -165,11 +170,8 @@ export class CreatureSim {
       }
       c.stayAt = null;
       const dist = Math.hypot(owner.x - c.x, owner.y - c.y);
-      const feeder = d.hunger > 0.55 ? ctx.feeders.find((f) => f.stock > 0) : null;
-      if (feeder && dist < 500) { set("feeder", { x: feeder.x + 30, y: feeder.y + 6, pid: feeder.id }); return; }
       if (dist > 150) { set("follow", { follow: owner.id }); return; }
       if (c.beh === "follow" && dist > 95) return;
-      if (d.hunger > 0.6) { this.pickGraze(c, ctx, set, owner); return; }
       c.content = Math.min(1, c.content + 0.05);
       if (c.idle > 0) { set("content", null); return; }
       set("wander", this.game.walkTarget(owner.x + rnd(-140, 140), owner.y + rnd(-50, 60)));
@@ -177,7 +179,7 @@ export class CreatureSim {
       return;
     }
     // --- wild behaviour
-    if (d.hunger > 0.55) { this.pickGraze(c, ctx, set); return; }
+    if (!care && d.hunger > 0.55) { this.pickGraze(c, ctx, set); return; }
     if (d.curiosity > 0.42 && still.length) {
       const p = still.sort((a, b) => Math.hypot(a.x - c.x, a.y - c.y) - Math.hypot(b.x - c.x, b.y - c.y))[0];
       const comfort = this.comfort(c, p);
@@ -197,11 +199,29 @@ export class CreatureSim {
     c.idle = rnd(2.5, 6);
   }
 
-  pickGraze(c, ctx, set, near) {
+  pickGraze(c, ctx, set) {
     if (c.beh === "graze" && c.target) return set("graze", c.target);
-    const spots = ctx.plants.filter((s) => !near || Math.hypot(s.x - near.x, s.y - near.y) < 400);
-    const s = spots.length ? spots[(Math.random() * spots.length) | 0] : { x: c.x + rnd(-100, 100), y: c.y + rnd(-30, 30) };
+    const s = ctx.plants.length ? ctx.plants[(Math.random() * ctx.plants.length) | 0] : { x: c.x + rnd(-100, 100), y: c.y + rnd(-30, 30) };
     set("graze", this.game.walkTarget(s.x + rnd(-30, 30), s.y + rnd(6, 24)));
+  }
+
+  feederTarget(c, feeders) {
+    // Approach from whichever side has room for a sailback's whole body.
+    let closest = 450, target = null;
+    const offset = 66;
+    const walkable = (x, y) => this.game.walkableFor(x, y);
+    for (const feeder of feeders) {
+      if (!feeder.stock) continue;
+      for (const [dx, dy] of [[offset, 0], [-offset, 0], [0, offset], [0, -offset]]) {
+        const x = feeder.x + dx, y = feeder.y + dy;
+        const distance = Math.hypot(c.x - x, c.y - y);
+        if (distance < closest && walkable(x, y) && this.game.nav.lineClear(c.x, c.y, x, y, walkable)) {
+          closest = distance;
+          target = { x, y, pid: feeder.id };
+        }
+      }
+    }
+    return target;
   }
 
   comply(c, cmd) {
@@ -216,13 +236,29 @@ export class CreatureSim {
   update(dt, host, players, ctx) {
     for (const c of this.list.values()) {
       const d = c.drives;
+      const care = ctx.care?.[c.id];
       c.behT += dt;
       c.blinkT -= dt;
       if (c.blinkT < -0.14) c.blinkT = rnd(2, 5);
-      if (host) {
-        d.hunger = Math.min(1, d.hunger + dt * (0.0035 + (c.rec.traits?.appetite ?? 0.6) * 0.003));
+      if (care) {
+        d.hunger = 1 - care.fullness;
+        d.energy = care.rest;
+      }
+      if (care?.napping) {
+        if (care.position) {
+          c.x = c.nx = care.position[0];
+          c.y = c.ny = care.position[1];
+        }
+        c.vx = c.vy = c.eatT = c.think = 0;
+        c.target = c.meal = c.lookAt = null;
+        c.beh = "sleep";
+        c.why = "shelter";
+      } else if (host) {
+        if (!care) {
+          d.hunger = Math.min(1, d.hunger + dt * (0.0035 + (c.rec.traits?.appetite ?? 0.6) * 0.003));
+          d.energy = NIGHT(ctx.minutes) ? Math.max(0, d.energy - dt * 0.01) : Math.min(1, d.energy + dt * 0.004);
+        }
         d.fear = Math.max(0, d.fear - dt * 0.22);
-        d.energy = NIGHT(ctx.minutes) ? Math.max(0, d.energy - dt * 0.01) : Math.min(1, d.energy + dt * 0.004);
         c.idle -= dt;
         c.ignoreT = Math.max(0, c.ignoreT - dt);
         c.think -= dt;
@@ -235,7 +271,7 @@ export class CreatureSim {
             c.eatT = 0;
             const meal = c.meal;
             c.meal = null;
-            d.hunger = Math.max(0, d.hunger - (meal?.big ? 0.55 : 0.3));
+            if (!care) d.hunger = Math.max(0, d.hunger - (meal?.big ? 0.55 : 0.3));
             if (meal?.event) this.events.push(meal.event);
             if (meal?.event?.mode === "hand") { c.content = 1; c.idle = 2; }
           }
@@ -275,8 +311,9 @@ export class CreatureSim {
     if (c.beh === "sleep") return "sleepy";
     if (c.beh === "eat" && c.meal?.event?.mode === "hand") return "happy";
     if (["investigate", "hesitate", "approach", "toss", "come"].includes(c.beh)) return "curious";
-    if (c.rec.owner && c.content > 0.5) return "happy";
     if (d.hunger > 0.75) return "hungry";
+    if (c.rec.owner && d.energy < 0.35) return "sleepy";
+    if (c.rec.owner && c.content > 0.5) return "happy";
     if (c.rec.owner) return "content";
     return "calm";
   }

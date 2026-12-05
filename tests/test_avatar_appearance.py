@@ -1,0 +1,64 @@
+import unittest
+
+from helpers import ActionError, Household
+from starstead import world as W
+
+
+class AvatarAppearanceTests(unittest.TestCase):
+    def setUp(self):
+        self.h = Household()
+        self.addCleanup(self.h.close)
+        self.member = self.h.setup()
+
+    def test_frontier_outfit_and_face_options_are_saved_and_sent_into_play(self):
+        look = {"style": "braid", "top": "work-vest", "trousers": "patched", "boots": "riding",
+                "face_width": 74, "jaw": 32, "nose": 61, "eyes": 43, "face_length": 71, "brow_height": 24}
+        self.h.act("Pete", "appearance", **look)
+        self.h.st.__dict__["_players"] = {}
+        entered = self.h.act("Pete", "play_start")["enter"]["player"]["appearance"]
+        for key, value in look.items():
+            self.assertEqual(entered[key], value)
+
+    def test_old_players_get_a_complete_outfit_and_blank_choices_cannot_remove_it(self):
+        st = self.h.st
+        old = {"skin": "#94613f", "hair": "#2b211c", "jacket": "#6f8f5c", "style": "bun", "cosmetic": ""}
+        with st.tx():
+            p = W.player(st, self.member)
+            p["appearance"] = old
+            W.save_player(st, self.member, p)
+        st.__dict__["_players"] = {}
+        self.h.act("Pete", "appearance", top="", trousers=None, boots="remove", face_width=-4, jaw=True, nose=101, eyes="40")
+        look = self.h.state("Pete")["me"]["player"]["appearance"]
+        for key, value in old.items():
+            self.assertEqual(look[key], value)
+        self.assertEqual((look["top"], look["trousers"], look["boots"]), ("field-jacket", "work", "lace-up"))
+        self.assertEqual([look[key] for key in ("face_width", "jaw", "nose", "eyes", "face_length", "brow_height")], [50] * 6)
+
+    def test_a_stale_avatar_editor_cannot_save_to_another_profile(self):
+        self.h.add("Ada")
+        with self.assertRaisesRegex(ActionError, "profile"):
+            self.h.act("Ada", "appearance", member_id=self.member, style="braid", face_width=90)
+        self.assertEqual(self.h.state("Ada")["me"]["player"]["appearance"]["style"], "short")
+
+    def test_female_avatar_keeps_the_same_appearance_choices_and_reaches_other_players(self):
+        self.h.add("Ada")
+        self.assertIn("female", self.h.state("Ada")["appearanceOptions"]["gender"])
+        look = {"gender": "female", "style": "cropped", "top": "field-jacket", "trousers": "trail", "boots": "riding", "jaw": 72}
+        self.h.act("Ada", "appearance", **look)
+        self.h.act("Ada", "appearance", gender="unknown")
+        self.h.st.__dict__["_players"] = {}
+        view = self.h.act("Ada", "play_start")["enter"]["player"]["appearance"]
+        self.assertEqual({key: view[key] for key in look}, look)
+        live = self.h.act("Pete", "play_start")["enter"]["live"]["others"]
+        self.assertEqual(live[0]["appearance"]["gender"], "female")
+
+    def test_older_avatar_gets_the_original_body_option(self):
+        st = self.h.st
+        with st.tx():
+            player = W.player(st, self.member)
+            player["appearance"].pop("gender", None)
+            player["appearance"].update(style="side-part", face_width=63)
+            W.save_player(st, self.member, player)
+        st.__dict__["_players"] = {}
+        look = self.h.state("Pete")["me"]["player"]["appearance"]
+        self.assertEqual((look["gender"], look["style"], look["face_width"]), ("male", "side-part", 63))

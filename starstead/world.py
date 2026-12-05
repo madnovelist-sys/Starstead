@@ -11,7 +11,8 @@ import math
 import random
 
 from . import content as C
-from .chores import require_play, world_clock
+from . import creature_care as Care
+from .chores import require_play, world_clock, world_time
 from .store import ActionError, clean_text
 
 PRESENCE_TTL = 8.0
@@ -79,6 +80,10 @@ def _migrate(st, w):
                 c["x"], c["y"] = C.SCENES[c["scene"]]["spawn"]
         w["layout"] = C.LAYOUT_VERSION
         changed = True
+    for c in w["creatures"].values():
+        if c["owner"] is not None and "care" not in c:
+            Care.start(c, w["clock"]["t"])
+            changed = True
     return changed
 
 
@@ -125,6 +130,9 @@ def player(st, member_id):
     p = cache[member_id]
     p.setdefault("coins", C.START_COINS)
     p.setdefault("goals", [])
+    look = p["appearance"]
+    if C.DEFAULT_APPEARANCE.keys() - look.keys():
+        p["appearance"] = {**C.DEFAULT_APPEARANCE, **look}
     if p["daily"]["day"] != st.day():
         p["daily"] = {"day": st.day(), "counts": {}}
     return p
@@ -168,11 +176,27 @@ def gain(p, skill, base, key):
     n = counts.get(key, 0)
     counts[key] = n + 1
     amount = base / (1 + n / 8)        # repetitive elementary actions teach less and less
+    meal = p.get("meal")
+    extra = 0
+    if meal:
+        dish = C.MEALS.get(meal["item"])
+        if dish and dish["skill"] == skill:
+            left = max(0, meal["left"] - amount)
+            # Round the cumulative bonus, not each stroke's contribution.
+            # Even a series of tiny gains can therefore earn the full bonus.
+            old_bonus = round((dish["budget"] - meal["left"]) * dish["bonus"], 2)
+            new_bonus = round((dish["budget"] - left) * dish["bonus"], 2)
+            extra = new_bonus - old_bonus
+            if left > 1e-9:
+                p["meal"] = {**meal, "left": left}
+            else:
+                p.pop("meal")
     rested = p.get("rested")
     if rested and rested.get("day") == p["daily"]["day"]:
         amount *= 1 + rested.get("bonus", 0)
     before = _level(p["xp"].get(skill, 0))
-    p["xp"][skill] = round(p["xp"].get(skill, 0) + amount, 2)
+    earned = round(p["xp"].get(skill, 0) + amount, 2)
+    p["xp"][skill] = round(earned + extra, 2)
     return _level(p["xp"][skill]) > before
 
 
@@ -238,6 +262,8 @@ def _in_walk(scene, x, y):
 # =================================================================== views
 
 def player_view(st, member):
+    from .workshop import condition
+
     p = player(st, member["id"])
     levels = {k: _level(v) for k, v in p["xp"].items()}
     titles = []
@@ -245,11 +271,15 @@ def player_view(st, member):
         tier = 2 if lv >= 6 else 1 if lv >= 4 else 0 if lv >= 2 else -1
         if tier >= 0:
             titles.append(C.TITLES[skill][tier])
-    return {**p, "levels": levels, "titles": titles[:2]}
+    return {
+        **p, "levels": levels, "titles": titles[:2], "toolCondition": condition(p),
+        "canTakeChest": bool(member["settings"].get("chest_take", True)),
+    }
 
 
 def world_view(st, w, known=None):
     from . import build as B
+    from . import farming as F
     known = known or {}
     surfaces = {}
     for sid, s in w["surfaces"].items():
@@ -259,8 +289,10 @@ def world_view(st, w, known=None):
         surfaces[sid] = entry
     return {
         "rev": w["rev"], "surfaces": surfaces, "objects": w["objects"], "nodes": w["nodes"],
-        "placed": w["placed"], "creatures": w["creatures"], "found": w["found"],
-        "time": planet_time(st, w),
+        "placed": w["placed"], "creatures": {cid: {k: v for k, v in c.items() if k != "care"}
+                                             for cid, c in w["creatures"].items()}, "found": w["found"],
+        "companionCare": Care.view(st, w),
+        "time": planet_time(st, w), "farming": F.view(w),
         "trades": [t for t in w.get("trades", []) if t["status"] == "open"],
         "contracts": [c for c in w.get("contracts", []) if c["status"] == "open"],
         "chest": w.get("chest", {}), "chestLog": w.get("chestLog", [])[-8:],
@@ -287,9 +319,15 @@ def live_view(st, member):
                         if w["creatures"].get(cid, {}).get("scene") == me["scene"]}
         others.append(o)
     creatures = {cid: c for cid, c in st.creature_live.items() if now - c.get("at", 0) < 3}
+    care = Care.view(st, w)
+    for cid, status in care.items():
+        if status["napping"] and cid in creatures:
+            x, y = status["position"]
+            creatures[cid] = {**creatures[cid], "x": x, "y": y, "beh": "sleep", "why": "shelter"}
     cmds = [{"cid": cid, "by": mid, "cmd": c["cmd"], "t": c["t"]}
             for (mid, cid), c in st.__dict__.get("commands", {}).items() if now - c["t"] < 12]
     return {"others": others, "creatures": creatures, "hosts": _hosts(st), "time": planet_time(st, w),
+            "companionCare": care,
             "rev": w["rev"], "cmds": cmds, "now": now}
 
 
@@ -350,10 +388,10 @@ def persist_position(st, member):
     p = player(st, member["id"])
     save_player(st, member["id"], p)
     w = world(st)
-    world_clock(st, w)
+    active_t = world_clock(st, w)
     for cid, live in st.creature_live.items():
         c = w["creatures"].get(cid)
-        if c and st.now() - live.get("at", 0) < 3 and c["scene"] == live.get("scene"):
+        if c and st.now() - live.get("at", 0) < 3 and c["scene"] == live.get("scene") and not Care.nap_position(c, active_t):
             c["x"], c["y"] = live["x"], live["y"]
     _spawn_wild(st, w)
     save_world(st, w, bump=False)
@@ -385,8 +423,10 @@ def travel(st, member, exit_id):
     st.offers.pop(member["id"], None)
     # Companions told to follow come along.
     followers = []
+    world_clock(st, w)
     for cid, c in w["creatures"].items():
         if c["owner"] == member["id"] and c["cmd"] == "follow" and c["scene"] == old:
+            Care.wake(w, c)
             c["scene"] = ex["to"]
             c["x"], c["y"] = ex["arrive"][0] + 40, ex["arrive"][1] - 8
             st.creature_live.pop(cid, None)
@@ -412,6 +452,8 @@ def _workshop_open(w):
 
 
 def clean(st, member, data):
+    from .workshop import wear
+
     require_play(st, member)
     sid = data.get("sid")
     tool = data.get("tool")
@@ -458,6 +500,7 @@ def clean(st, member, data):
         cells[i] = v
     if not removed:
         return {"removed": 0}
+    wear(p, tool, removed)
     s["cells"] = C.encode_cells(cells)
     s["left"] = sum(cells)
     s["v"] += 1
@@ -672,18 +715,16 @@ def open_floorboard(st, member):
 
 # ------------------------------------------------------- crafting & placing
 
-def craft(st, member, recipe):
-    require_play(st, member)
-    r = C.RECIPES.get(recipe)
-    if not r:
-        raise ActionError("Unknown recipe.")
-    w = world(st)
-    if not w["objects"]["workbench"]["restored"]:
-        raise ActionError("The workbench needs restoring first.")
-    p = _live_pos(st, member["id"], player(st, member["id"]))
-    if p["scene"] != "homestead" or not _near(p, *C.OBJECTS["workbench"]["anchor"], 140):
-        raise ActionError("Use the workbench to craft.")
+def craft(st, member, recipe, station=None):
     from .economy import take_needs
+    from .workshop import at_station
+
+    require_play(st, member)
+    if not isinstance(recipe, str) or recipe not in C.RECIPES:
+        raise ActionError("Unknown recipe.")
+    r = C.RECIPES[recipe]
+    w = world(st)
+    p = at_station(st, member, w, r.get("station", "workbench"), station)
     take_needs(st, w, member, p, r["needs"])
     if recipe == "comb":
         if "comb" not in p["tools"]:
@@ -709,6 +750,8 @@ def _placed(w, pid):
 
 def tend(st, member, pid, action, n=1):
     """Plant, harvest and stock placed objects."""
+    from .farming import occupied
+
     require_play(st, member)
     w = world(st)
     world_clock(st, w)
@@ -718,7 +761,7 @@ def tend(st, member, pid, action, n=1):
         raise ActionError("Walk over to it first.")
     result = {}
     if o["kind"] == "planter" and action == "plant":
-        if o["data"].get("planted") is not None:
+        if occupied(o["data"]):
             raise ActionError("Something is already growing.")
         _inv_take(p, {"seed": 1})
         o["data"]["planted"] = w["clock"]["t"]
@@ -740,8 +783,11 @@ def tend(st, member, pid, action, n=1):
         gain(p, "foraging", 6, "harvest")
         result["got"] = got
     elif o["kind"] == "feeder" and action == "stock":
-        n = max(1, min(int(n), p["inv"].get("amberfruit", 0), 10 - o["data"].get("stock", 0)))
-        if n <= 0 or p["inv"].get("amberfruit", 0) <= 0:
+        room = 10 - o["data"].get("stock", 0)
+        if room <= 0:
+            raise ActionError("The feeder is full.")
+        n = min(max(1, int(n)), room, p["inv"].get("amberfruit", 0))
+        if n <= 0:
             raise ActionError("You need amberfruit to stock the feeder.")
         _inv_take(p, {"amberfruit": n})
         o["data"]["stock"] = o["data"].get("stock", 0) + n
@@ -854,14 +900,18 @@ def publish(st, member, data):
         return {"host": False}
     w = world(st)
     now = st.now()
-    for s in (data.get("states") or [])[:MAX_CREATURES]:
+    states = (data.get("states") or [])[:MAX_CREATURES]
+    active_t = world_time(st, w) if states else w["clock"]["t"]
+    for s in states:
         cid = s.get("id")
         c = w["creatures"].get(cid)
         if not c or c["scene"] != scene:
             continue
         dr = s.get("dr") if isinstance(s.get("dr"), list) else None
+        nap = Care.nap_position(c, active_t)
+        x, y = nap or (float(s.get("x", c["x"])), float(s.get("y", c["y"])))
         st.creature_live[cid] = {
-            "scene": scene, "x": float(s.get("x", c["x"])), "y": float(s.get("y", c["y"])),
+            "scene": scene, "x": x, "y": y,
             "facing": 1 if (s.get("facing") or 1) >= 0 else -1,
             "beh": str(s.get("beh", ""))[:16], "mood": str(s.get("mood", ""))[:12],
             "why": str(s.get("why") or "")[:16] or None,
@@ -891,11 +941,8 @@ def _creature_event(st, w, scene, ev):
     now = st.now()
     if kind == "ate":
         if ev.get("mode") == "feeder":
-            o = next((o for o in w["placed"] if o["id"] == ev.get("pid") and o["kind"] == "feeder"
-                      and o["scene"] == scene), None)
-            if o and o["data"].get("stock", 0) > 0:
-                o["data"]["stock"] -= 1
-                c["lastAte"] = w["clock"]["t"]
+            world_clock(st, w)
+            if Care.use_feeder(st, w, c, cid, ev.get("pid")):
                 return {"cid": cid, "type": "ate", "mode": "feeder"}
             return None
         offer = st.offers.get(by)
@@ -927,7 +974,8 @@ def _creature_event(st, w, scene, ev):
             gain(p, "husbandry", 3, "tossfeed")
         offer["eaten"] = True
         st.offers.pop(by, None)
-        c["lastAte"] = w["clock"]["t"]
+        world_clock(st, w)
+        Care.feed(w, c, Care.FRUIT_FILL * C.SPECIES[c["species"]]["food"][offer["item"]])
         save_player(st, by, p)
         return {"cid": cid, "type": "ate", "by": by, "trust": r["trust"],
                 "canBond": c["owner"] is None and r["trust"] >= C.TRUST_BOND and r["hand"] >= C.BOND_HAND_FEEDS}
@@ -968,6 +1016,7 @@ def bond(st, member, cid, name):
         raise ActionError("Another creature already has that name.")
     c["owner"], c["name"], c["cmd"] = member["id"], name, "follow"
     c["bondedAt"] = st.now()
+    Care.start(c, world_clock(st, w))
     gain(p, "husbandry", 20, "bond")
     st.log(member["id"], "creature", f"{member['name']} bonded with a wild sailback and named it {name}.",
            {"cid": cid, "markings": c["markings"]})
@@ -1005,6 +1054,8 @@ def command(st, member, cid, cmd):
         raise ActionError("Only its companion can give it commands.")
     if cmd not in C.COMMANDS:
         raise ActionError("Unknown command.")
+    world_clock(st, w)
+    Care.wake(w, c)
     if cmd in ("follow", "stay"):
         c["cmd"] = cmd
     st.__dict__.setdefault("commands", {})[(member["id"], cid)] = {"cmd": cmd, "t": st.now()}
@@ -1022,7 +1073,8 @@ def praise(st, member, cid, treat=False):
     cmd = st.__dict__.setdefault("commands", {}).get((member["id"], cid))
     if treat:
         _inv_take(p, {"amberfruit": 1})
-        c["lastAte"] = w["clock"]["t"]
+        world_clock(st, w)
+        Care.feed(w, c, Care.FRUIT_FILL)
     learned = None
     if cmd and cmd.get("complied") and st.now() - cmd["complied"] < 8 and not cmd.get("rewarded"):
         step = 0.16 if treat else 0.09
@@ -1134,6 +1186,10 @@ def appearance(st, member, data):
     for key, options in C.APPEARANCE_OPTIONS.items():
         if data.get(key) in options:
             look[key] = data[key]
+    for key in C.APPEARANCE_SLIDERS:
+        value = data.get(key)
+        if type(value) is int and 0 <= value <= 100:
+            look[key] = value
     cos = data.get("cosmetic", look.get("cosmetic", ""))
     from .chores import optional_completed
     done = optional_completed(st, member["id"])

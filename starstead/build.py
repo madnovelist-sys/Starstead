@@ -10,6 +10,7 @@ import math
 import random
 
 from . import content as C
+from . import farming as F
 from .chores import require_play, world_clock
 from .store import ActionError, clean_text
 from .world import (_find, _in_walk, _inv_add, _inv_take, _live_pos, gain, player, save_player,
@@ -98,10 +99,18 @@ def _keep_clear(scene):
     return spots
 
 
+def _overlaps_plot(w, scene, poly):
+    size = C.GROUND_CELL
+    return scene == "homestead" and any(overlap(poly, rect(*F.plot_coords(int(cell)), size, size))
+                                        for cell in w.get("plots", {}))
+
+
 def check_spot(w, scene, poly, flat=False, ignore=(), is_site=False):
     """Why a footprint can't go here, or None if it can."""
     if not _inside_area(scene, poly):
         return "There's no room there."
+    if _overlaps_plot(w, scene, poly):
+        return "Keep the garden square clear."
     sc = C.SCENES[scene]
     for ob in sc["obstacles"]:
         if overlap(poly, ob, 2):
@@ -325,7 +334,7 @@ def pickup(st, member, pid):
     if not can_edit(st, member, o):
         raise ActionError("Only the person who built it (or an administrator) can move it.", 403)
     owner_id, owner = _owner_player(st, o, member["id"])
-    if o["kind"] == "planter" and o["data"].get("planted") is not None:
+    if o["kind"] == "planter" and F.occupied(o["data"]):
         raise ActionError("Harvest or wait for the planter first.")
     if o["kind"] == "stall" and o["data"].get("goods"):
         raise ActionError("Take the goods off the stall first.")
@@ -476,6 +485,8 @@ def landscape(st, member, kind, cells):
         except (TypeError, ValueError):
             continue
         if idx < 0 or idx >= gw * gh or grid[idx] == kind:
+            continue
+        if str(idx) in w.get("plots", {}):
             continue
         i, j = idx % gw, idx // gw
         if not _cell_ok(w, scene, i, j):
@@ -712,7 +723,7 @@ def demolish(st, member, sid):
         raise ActionError("Only the person who planned it (or an administrator) can take it down.", 403)
     if s["status"] != "done":
         return cancel(st, member, sid)
-    if any(b.get("planted") is not None for b in s["data"].get("beds", [])):
+    if any(F.occupied(b) for b in s["data"].get("beds", [])):
         raise ActionError("Harvest the beds first.")
     if s["data"].get("store"):
         oid = s["owner"] if st.member(s["owner"]) else member["id"]
@@ -721,6 +732,13 @@ def demolish(st, member, sid):
             _inv_add(p, k, n)
         save_player(st, oid, p)
     _refund(st, s, 0.5, to_owner=True)
+    if s["bp"] == "shelter":
+        from .creature_care import wake
+
+        world_clock(st, w)
+        for c in w["creatures"].values():
+            if c.get("care", {}).get("napSite") == sid:
+                wake(w, c)
     w["sites"].remove(s)
     st.log(member["id"], "build", f"{member['name']} took down the {C.BLUEPRINTS[s['bp']]['name'].lower()} and saved half the materials.")
     save_world(st, w)
@@ -780,21 +798,17 @@ def bed(st, member, sid, idx, action):
     if s["bp"] != "greenhouse" or s["status"] != "done":
         raise ActionError("That isn't a finished greenhouse.")
     p = _near_site(st, member, s)
-    beds = s["data"].setdefault("beds", [{"planted": None, "by": None} for _ in range(C.GREENHOUSE_BEDS)])
-    try:
-        b = beds[int(idx)]
-    except (TypeError, ValueError, IndexError):
-        raise ActionError("Which bed?")
+    b = F.bed_data(s, idx)
     from .world import GROW_TIME
     result = {}
     if action == "plant":
-        if b["planted"] is not None:
+        if F.occupied(b):
             raise ActionError("Something is already growing there.")
         _inv_take(p, {"seed": 1})
         b["planted"], b["by"] = w["clock"]["t"], member["id"]
         gain(p, "foraging", 3, "plant")
     elif action == "harvest":
-        if b["planted"] is None or w["clock"]["t"] - b["planted"] < GROW_TIME * GREENHOUSE_GROW:
+        if b.get("planted") is None or w["clock"]["t"] - b["planted"] < GROW_TIME * GREENHOUSE_GROW:
             raise ActionError("It isn't ripe yet.")
         got = {"amberfruit": 4}
         if random.random() < 0.6:
@@ -831,7 +845,7 @@ def undo(st, member, entry_id):
         o = next((o for o in w["placed"] if o["id"] == e["pid"]), None)
         if not o:
             raise ActionError("It has already been moved or picked up.")
-        if o["kind"] == "planter" and o["data"].get("planted") is not None:
+        if o["kind"] == "planter" and F.occupied(o["data"]):
             raise ActionError("Something is growing in it now.")
         if o["kind"] == "stall" and o["data"].get("goods"):
             raise ActionError("There are goods on the stall.")
@@ -846,6 +860,9 @@ def undo(st, member, entry_id):
         if not o:
             raise ActionError("It isn't there any more.")
         if op == "move":
+            original = {**o, **e["before"]}
+            if _overlaps_plot(w, o["scene"], item_poly(original)):
+                raise ActionError("Keep the garden square clear.")
             o["x"], o["y"], o["rot"] = e["before"]["x"], e["before"]["y"], e["before"]["rot"]
         else:
             o["color"] = e["before"]
@@ -857,9 +874,13 @@ def undo(st, member, entry_id):
             raise ActionError("It has been used or given away since.")
         if any(q["id"] == o["id"] for q in w["placed"]):
             raise ActionError("It's already back.")
+        if _overlaps_plot(w, o["scene"], item_poly(o)):
+            raise ActionError("Keep the garden square clear.")
         _inv_take(owner, {o["kind"]: 1})
         restored = dict(o)
         restored["data"] = {}
+        if o["kind"] == "planter" and "farm" in o["data"]:
+            restored["data"]["farm"] = dict(o["data"]["farm"])
         w["placed"].append(restored)
         save_player(st, oid, owner)
     elif op == "theme":
@@ -868,7 +889,7 @@ def undo(st, member, entry_id):
         scene = e.get("scene", "homestead")
         grid = ground_cells(w, scene)
         for k, v in e["before"].items():
-            if grid[int(k)] == e["kind"]:
+            if grid[int(k)] == e["kind"] and k not in w.get("plots", {}):
                 grid[int(k)] = v
         g = w["ground"].setdefault(scene, {"cells": "", "v": 0})
         g["cells"] = C.encode_cells(bytes(grid))
@@ -877,10 +898,15 @@ def undo(st, member, entry_id):
         for b in e["before"]:
             o = next((o for o in w["placed"] if o["id"] == b["pid"]), None)
             if o:
+                original = {**o, **b}
+                if _overlaps_plot(w, o["scene"], item_poly(original)):
+                    raise ActionError("Keep the garden square clear.")
                 o["x"], o["y"], o["rot"] = b["x"], b["y"], b["rot"]
         for pid in e.get("placedIds", []):
             o = next((o for o in w["placed"] if o["id"] == pid), None)
             if o:
+                if o["kind"] == "planter" and F.occupied(o["data"]):
+                    raise ActionError("Something is growing in the planter now.")
                 w["placed"].remove(o)
                 oid, owner = _owner_player(st, o, member["id"])
                 _inv_add(owner, o["kind"])

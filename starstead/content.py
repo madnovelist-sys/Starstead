@@ -21,7 +21,7 @@ ITEMS = {
     "alloy": {"name": "Salvaged alloy", "desc": "Old colony metal, still good for repairs."},
     "seed": {"name": "Amberfruit seed", "desc": "Plant it in a planter box."},
     "lantern": {"name": "Solar lantern", "desc": "Glows at night when the homestead has power.", "placeable": True},
-    "planter": {"name": "Planter box", "desc": "Grow amberfruit at home.", "placeable": True},
+    "planter": {"name": "Planter box", "desc": "Grow amberfruit or garden crops at home.", "placeable": True},
     "bench": {"name": "Garden bench", "desc": "Somewhere to sit and watch the moons.", "placeable": True},
     "feeder": {"name": "Sailback feeder", "desc": "Stock it with amberfruit for your companion.", "placeable": True},
     "comb": {"name": "Grooming comb", "desc": "Gently groom a companion who trusts you.", "tool": True},
@@ -41,14 +41,49 @@ ITEMS = {
     "fence": {"name": "Fence panel", "desc": "Rails of spindlewood. Line them up with the grid on.", "placeable": True,
               "color": "#9a7048", "glyph": "#"},
     "paint": {"name": "Paint", "desc": "Amberfruit pigment in fern oil. Repaints furniture and rooms.", "color": "#d9704a", "glyph": "✎"},
+    "planks": {"name": "Spindlewood plank", "desc": "Split and planed at the workbench.", "color": "#c49a66", "glyph": "▤"},
+    "cord": {"name": "Silverleaf cord", "desc": "Twisted fiber for weaving and binding.", "color": "#c9dcd2", "glyph": "∿"},
+    "woven_cloth": {"name": "Woven cloth", "desc": "A strong weave made on a handloom.", "color": "#d9cdb4", "glyph": "▦"},
+    "loom": {"name": "Handloom", "desc": "Weave silverleaf cord into cloth.", "placeable": True, "color": "#b4977c", "glyph": "▦"},
 }
+
+# Active seconds of watered growth, typical yield, and sale price.
+CROPS = {
+    "sunroot": {"name": "Sunroot", "desc": "A golden tuber that thrives in rich soil.",
+                "color": "#e0a640", "glyph": "●", "seconds": 150, "yield": 3, "price": 3},
+    "glassbean": {"name": "Glassbean", "desc": "Translucent pods. Their roots enrich the soil.",
+                  "color": "#9fd4c0", "glyph": "◖", "seconds": 180, "yield": 3, "price": 3},
+    "emberpepper": {"name": "Emberpepper", "desc": "A little pepper that keeps pests away.",
+                    "color": "#d4513f", "glyph": "♦", "seconds": 210, "yield": 3, "price": 4},
+    "moongrain": {"name": "Moongrain", "desc": "Pale grain that ripens slowly.",
+                  "color": "#e6dcb8", "glyph": "⁂", "seconds": 280, "yield": 4, "price": 4},
+}
+for crop_id, crop in CROPS.items():
+    ITEMS[crop_id] = {k: crop[k] for k in ("name", "desc", "color", "glyph")}
+    seed_id = "seed_" + crop_id
+    crop["seed"] = seed_id
+    ITEMS[seed_id] = {"name": crop["name"] + " seed", "desc": "Plant in a garden, planter or greenhouse bed.",
+                      "color": crop["color"], "glyph": "∘"}
+
+MEALS = {
+    "garden_stew": {"name": "Garden stew", "desc": "Sunroot and glassbeans simmered together.",
+                    "needs": {"sunroot": 2, "glassbean": 1}, "skill": "foraging", "color": "#d59b53"},
+    "emberpepper_hash": {"name": "Emberpepper hash", "desc": "Golden sunroot with a little emberpepper heat.",
+                         "needs": {"sunroot": 1, "emberpepper": 1}, "skill": "restoration", "color": "#cf5d43"},
+    "berry_porridge": {"name": "Berry porridge", "desc": "Moongrain porridge sweetened with amberfruit.",
+                       "needs": {"moongrain": 2, "amberfruit": 1}, "skill": "crafting", "color": "#e3c984"},
+}
+for meal_id, meal in MEALS.items():
+    meal.update(bonus=0.25, budget=20)
+    ITEMS[meal_id] = {k: meal[k] for k in ("name", "desc", "color")}
+    ITEMS[meal_id]["glyph"] = "◒"
 
 # Footprints of placeable things in world units: width (local x) by depth (local z).
 # "flat" things lie on the floor: they don't block walking and others can stand on them.
 FOOTPRINTS = {
     "lantern": [14, 14], "planter": [60, 32], "bench": [78, 24], "feeder": [58, 28], "stall": [78, 34],
     "chair": [30, 30], "endtable": [30, 30], "rug": [120, 80, "flat"], "bookshelf": [72, 24],
-    "pottedplant": [24, 24], "floorlamp": [22, 22], "bed": [70, 112], "fence": [58, 8],
+    "pottedplant": [24, 24], "floorlamp": [22, 22], "bed": [70, 112], "fence": [58, 8], "loom": [78, 54],
 }
 # Where things may go: None means anywhere you can build.
 PLACE_SCENES = {"planter": ["homestead"], "feeder": ["homestead"], "fence": ["homestead"],
@@ -94,7 +129,7 @@ BLUEPRINTS = {
                    "stages": [{"name": "Lay the footings", "needs": {"stone": 4}, "work": 2},
                               {"name": "Raise the frame", "needs": {"wood": 6, "alloy": 2}, "work": 3},
                               {"name": "Glaze the roof", "needs": {"alloy": 2, "fiber": 4}, "work": 3}]},
-    "shelter": {"name": "Sailback shelter", "size": [120, 90], "blurb": "Somewhere for companions to sleep. New sailbacks find you sooner.",
+    "shelter": {"name": "Sailback shelter", "size": [120, 90], "blurb": "Rest with your companion here. New sailbacks find you sooner.",
                 "stages": [{"name": "Set the posts", "needs": {"wood": 4}, "work": 2},
                            {"name": "Thatch the roof", "needs": {"wood": 4, "fiber": 4}, "work": 2},
                            {"name": "Lay the bedding", "needs": {"fiber": 3}, "work": 1}]},
@@ -117,6 +152,8 @@ EXCHANGE_SELL = {"wood": 2, "fiber": 2, "stone": 1, "amberfruit": 3, "alloy": 4,
                  "chair": 4, "endtable": 5, "rug": 7, "bookshelf": 8, "pottedplant": 6, "floorlamp": 8,
                  "bed": 15, "fence": 2, "paint": 1}
 EXCHANGE_BUY = {"seed": 6, "alloy": 10, "wood": 5, "fiber": 5, "stone": 4}
+EXCHANGE_BUY.update({crop["seed"]: 4 for crop in CROPS.values()})
+EXCHANGE_SELL.update({crop_id: crop["price"] for crop_id, crop in CROPS.items()})
 
 TOOLS = {
     "hand": {"name": "Hand", "key": "1", "desc": "Walk, gather and interact."},
@@ -126,6 +163,12 @@ TOOLS = {
     "scraper": {"name": "Scraper", "key": "5", "desc": "Rust, flaking paint and old varnish."},
 }
 STARTING_TOOLS = ["hand", "broom", "scrub", "cloth"]
+SERVICE_TOOLS = ("broom", "scrub", "cloth", "scraper")
+TOOL_SERVICE = {
+    "research": {"planks": 1, "cord": 1},
+    "repair": {"fiber": 1},
+    "reinforce": {"planks": 1, "woven_cloth": 1, "alloy": 1},
+}
 
 # How well each tool removes each kind of grime (per second of steady scrubbing).
 TOOL_POWER = {
@@ -145,6 +188,10 @@ GRIME_NAMES = {
 BEST_TOOL = {g: max(p, key=p.get) for g, p in TOOL_POWER.items()}
 
 RECIPES = {
+    "planks": {"needs": {"wood": 1}, "skill": "crafting", "makes": 2},
+    "cord": {"needs": {"fiber": 1}, "skill": "crafting", "makes": 2},
+    "loom": {"needs": {"planks": 2, "cord": 1}, "skill": "crafting"},
+    "woven_cloth": {"needs": {"cord": 2}, "skill": "crafting", "station": "loom"},
     "lantern": {"needs": {"alloy": 1, "fiber": 1, "stone": 1}, "skill": "crafting"},
     "planter": {"needs": {"wood": 3, "stone": 2}, "skill": "crafting"},
     "bench": {"needs": {"wood": 4, "fiber": 2}, "skill": "crafting"},
@@ -207,13 +254,22 @@ COSMETICS = [
 ]
 
 APPEARANCE_OPTIONS = {
+    "gender": ["male", "female"],
     "skin": ["#f3d3b5", "#e0b08a", "#c38a62", "#94613f", "#6b4330"],
     "hair": ["#2b211c", "#5a3a26", "#9c5945", "#c9a063", "#e8dcc2", "#3d4e6b"],
-    "style": ["short", "long", "curly", "bun"],
+    "style": ["short", "long", "curly", "bun", "cropped", "braid", "side-part", "tied-back", "coils", "wavy", "undercut", "shaved"],
     "jacket": ["#c9764a", "#4f7f86", "#6f8f5c", "#8a6aa8", "#c99a3e", "#b5545a"],
+    "top": ["field-jacket", "work-vest", "overshirt"],
+    "trousers": ["work", "patched", "trail"],
+    "boots": ["lace-up", "riding"],
 }
-DEFAULT_APPEARANCE = {"skin": "#e0b08a", "hair": "#5a3a26", "style": "short", "jacket": "#c9764a",
-                      "cosmetic": ""}
+APPEARANCE_SLIDERS = {
+    "face_width": "Face width", "face_length": "Face length", "jaw": "Jaw width",
+    "nose": "Nose profile", "eyes": "Eye spacing", "brow_height": "Brow height",
+}
+DEFAULT_APPEARANCE = {"gender": "male", "skin": "#e0b08a", "hair": "#5a3a26", "style": "short", "jacket": "#c9764a",
+                      "top": "field-jacket", "trousers": "work", "boots": "lace-up", "cosmetic": "",
+                      **dict.fromkeys(APPEARANCE_SLIDERS, 50)}
 
 # ---------------------------------------------------------------------------
 # Scenes
@@ -230,7 +286,7 @@ SCENES = {
             [[180, 120], [460, 120], [460, 338], [180, 338]],      # cottage
             [[505, 190], [675, 190], [675, 275], [505, 275]],      # solar array
             [[678, 398], [722, 398], [722, 442], [678, 442]],      # pump
-            [[160, 492], [300, 492], [300, 548], [160, 548]],      # workbench
+            [[174, 497], [286, 497], [286, 543], [174, 543]],      # workbench
             [[772, 596], [884, 596], [884, 694], [772, 694]],      # salvage pile
             [[92, 628], [132, 628], [132, 668], [92, 668]],        # old umbrella tree
             [[945, 383], [965, 383], [965, 403], [945, 403]],      # signpost
@@ -260,7 +316,7 @@ SCENES = {
     },
     "fernwild": {
         "name": "The Fernwild", "view": "iso3d", "size": [1000, 800],
-        "image": "/art/forest.webp", "imageAnchorY": 0.5,
+        "image": "/art/illustrated-fernwild.jpg", "imageAnchorY": 0.5,
         "outdoor": True, "ground": "grass",
         "walk": [[40, 170], [260, 110], [520, 90], [760, 110], [940, 160], [985, 300], [985, 400], [905, 452],
                  [830, 508], [752, 584], [694, 664], [652, 770], [300, 770], [90, 712], [30, 580], [10, 510],
@@ -299,6 +355,7 @@ OBJECTS = {
     "solar": {"scene": "homestead", "anchor": [590, 306], "name": "Solar array"},
     "salvage": {"scene": "homestead", "anchor": [748, 645], "name": "Colony salvage"},
     "sideboard": {"scene": "interior", "anchor": [280, 112], "name": "Old sideboard"},
+    "stove": {"scene": "interior", "anchor": [483, 129], "name": "Cottage stove"},
     "floorboard": {"scene": "interior", "anchor": [118, 232], "pos": [94, 206], "name": "Loose floorboard"},
     "exchange": {"scene": "homestead", "anchor": [870, 438], "pos": [871, 391], "name": "Colony exchange"},
     "chest": {"scene": "interior", "anchor": [428, 342], "pos": [479, 341], "name": "Family chest"},
@@ -382,6 +439,9 @@ SPECIES = {
         "range": [540, 440, 330, 230],         # centre x, centre y, radius x, radius y
     }
 }
+
+COMPANION_CARE = {"reach": 140, "shelterReach": 115, "restReach": 90,
+                  "feedBelow": 0.85, "napBelow": 0.95, "feederReach": 75, "feederFullness": 0.45}
 
 WILD_CREATURES = {
     "sb_gold": {"species": "sailback", "traits": {"curiosity": 0.8, "boldness": 0.62, "appetite": 0.6},
@@ -630,16 +690,16 @@ def client_content():
         x0, y0, w, h, cs = surface_grid(sid)
         surfaces[sid] = {**s, "x0": x0, "y0": y0, "w": w, "h": h}
     return {
-        "items": ITEMS, "tools": TOOLS, "toolPower": TOOL_POWER, "grimeNames": GRIME_NAMES,
-        "bestTool": BEST_TOOL, "recipes": RECIPES, "repairs": REPAIRS, "skills": SKILLS,
+        "items": ITEMS, "tools": TOOLS, "toolPower": TOOL_POWER, "toolService": TOOL_SERVICE, "grimeNames": GRIME_NAMES,
+        "bestTool": BEST_TOOL, "recipes": RECIPES, "meals": MEALS, "repairs": REPAIRS, "skills": SKILLS,
         "titles": TITLES, "backgrounds": BACKGROUNDS, "cosmetics": COSMETICS,
         "appearance": APPEARANCE_OPTIONS, "scenes": SCENES, "exits": EXITS, "objects": OBJECTS,
         "nodes": NODES, "surfaces": surfaces, "lore": LORE, "discoveries": DISCOVERIES,
-        "species": SPECIES, "wild": WILD_CREATURES, "finishes": FINISHES,
+        "species": SPECIES, "wild": WILD_CREATURES, "finishes": FINISHES, "companionCare": COMPANION_CARE,
         "trustBond": TRUST_BOND, "bondFeeds": BOND_HAND_FEEDS, "commands": COMMANDS,
         "doneFraction": DONE_FRACTION, "exchangeSell": EXCHANGE_SELL, "exchangeBuy": EXCHANGE_BUY,
         "footprints": FOOTPRINTS, "placeScenes": PLACE_SCENES, "paintable": PAINTABLE, "paintColors": PAINT_COLORS,
         "themes": THEMES, "themeCost": THEME_COST, "comfort": COMFORT, "comfortTiers": COMFORT_TIERS,
         "capabilities": CAPABILITIES, "groundCell": GROUND_CELL, "ground": GROUND, "blueprints": BLUEPRINTS,
-        "greenhouseBeds": GREENHOUSE_BEDS,
+        "greenhouseBeds": GREENHOUSE_BEDS, "crops": CROPS,
     }

@@ -159,6 +159,8 @@ class Store:
         with self.tx():
             if self.one("SELECT value FROM meta WHERE key='schema'") is None:
                 self.db.execute("INSERT INTO meta VALUES('schema', ?)", (str(SCHEMA_VERSION),))
+            # A surviving lease is resumable, but no browser was active while the server was down.
+            self.db.execute("UPDATE leases SET paused=1 WHERE paused=0")
 
     def _migrate(self):
         """Add columns introduced after a save was first created."""

@@ -108,14 +108,20 @@ export class Hud {
     this.el.status.className = cls;
   }
 
-  setTools(tools, current, look) {
-    const key = tools.join(",") + "|" + current;
+  setTools(tools, current, look, conditions = {}) {
+    const detail = (id) => {
+      const t = conditions[id];
+      if (!t) return "";
+      const quality = t.quality === "reinforced" ? "Reinforced" : "Standard";
+      return ` · ${quality} · ${Math.round(t.percent)}% condition`;
+    };
+    const key = tools.map((id) => id + detail(id)).join(",") + "|" + current;
     if (this._tools === key) return;
     this._tools = key;
     const names = { hand: "Hand", broom: "Broom", scrub: "Scrub brush", cloth: "Cloth", scraper: "Scraper", comb: "Grooming comb" };
     const order = ["hand", "broom", "scrub", "cloth", "scraper", "comb"].filter((t) => tools.includes(t));
     this.el.tools.innerHTML = order.map((t, i) =>
-      `<button class="tool ${t === current ? "on" : ""}" data-a="tool" data-tool="${t}" title="${names[t]} (${i + 1})" aria-label="${names[t]}">
+      `<button class="tool ${t === current ? "on" : ""}" data-a="tool" data-tool="${t}" title="${names[t]} (${i + 1})${detail(t)}" aria-label="${names[t]}${detail(t)}">
         <span class="k">${i + 1}</span>${iconImg(t, look)}</button>${i === 0 ? '<span class="tool-sep"></span>' : ""}`).join("");
   }
 
@@ -211,11 +217,14 @@ export class Hud {
       this.tabs("bag", tab, [["items", "Things"], ["trades", "Trades", incoming], ["requests", "Requests"]]);
     if (tab === "trades") return head + this.bagTrades() + "</div>";
     if (tab === "requests") return head + this.bagRequests() + "</div>";
+    const meal = p.meal && C.meals?.[p.meal.item];
+    const mealStatus = meal ? `<p class="touch-hint"><b>${esc(C.items[p.meal.item].name)}</b> · ${this.mealEffect(meal, p.meal.left)}</p>` : "";
     const inv = Object.entries(p.inv || {}).filter(([, n]) => n > 0);
     const cells = inv.map(([k, n]) => {
       const it = C.items[k] || { name: k };
       return `<div class="inv-cell" title="${esc(it.desc || "")}">${iconImg(k)}<span class="n">${n}</span>${esc(it.name)}
         ${it.placeable && g.sceneId !== "fernwild" ? `<button class="gbtn" data-a="place" data-item="${k}">Place</button>` : ""}
+        ${C.meals?.[k] ? this.op("g_eat", { item: k }, `Eat ${it.name.toLowerCase()}`, { disabled: !!meal, ok: `Ate ${it.name.toLowerCase()}.` }) : ""}
         ${this.people().length ? `<button class="gbtn alt" data-a="panel" data-kind="give" data-arg="${k}">Give</button>` : ""}</div>`;
     }).join("");
     const lv = p.levels || {};
@@ -225,6 +234,7 @@ export class Hud {
       return `<div class="drive"><span>${name}</span><span class="bar"><i style="width:${Math.min(100, ((xp - lo) / (hi - lo)) * 100)}%"></i></span><span>Lv ${L}</span></div>`;
     }).join("");
     return head + `
+      ${mealStatus}
       ${inv.length ? `<div class="inv-grid">${cells}</div>` : `<p class="touch-hint">Nothing gathered yet. Try the salvage pile, or the Fernwild to the east.</p>`}
       <h4>Skills</h4>${skills}
       ${p.titles?.length ? `<p class="touch-hint">Known as: <b style="color:#fff6df">${p.titles.map(esc).join(" · ")}</b></p>` : `<p class="touch-hint">Titles appear as your skills grow through practice.</p>`}
@@ -379,8 +389,47 @@ export class Hud {
       return `<div class="recipe"><div class="swatch g${k}"></div><div><b>${esc(v.name)}</b><small>${cost}</small></div>
         <button class="gbtn ${b?.kind === k ? "" : "alt"}" data-a="bbrush" data-kind="${k}">${b?.kind === k ? "Painting" : "Use"}</button></div>`;
     }).join("");
-    return `${rows}<div class="form-row"><label>Brush</label>${[1, 2, 3].map((n) => `<button class="gbtn small ${size === n ? "" : "alt"}" data-a="bsize" data-size="${n}">${n}×${n}</button>`).join(" ")}</div>
+    return `<div class="recipe"><div class="bp-glyph">♧</div><div><b>Garden square</b><small>Till a patch of open grass.</small></div><button class="gbtn" data-a="btill">Till soil</button></div>
+      ${rows}<div class="form-row"><label>Brush</label>${[1, 2, 3].map((n) => `<button class="gbtn small ${size === n ? "" : "alt"}" data-a="bsize" data-size="${n}">${n}×${n}</button>`).join(" ")}</div>
       <p class="touch-hint">Pick a kind, then drag over the grass. Paths and flower beds can't go under buildings.</p>`;
+  }
+
+  panel_farm(arg) {
+    const [target, id] = arg.split(":");
+    const farms = this.g.world.farming;
+    const status = target === "plot" ? farms?.plots?.[id] : farms?.planters?.[id];
+    if (!status) return null;
+    const title = target === "plot" ? "Garden square" : "Planter box";
+    return this.head(title) + `<div class="panel-body">${this.farmControls(status, target, id)}</div>`;
+  }
+
+  farmControls(status, target, id, idx) {
+    const g = this.g, C = g.content, inv = g.player.inv || {};
+    const act = (action, label, seed, opts) => this.op("g_farm", { target, id, idx, action, seed }, label, opts);
+    const amber = (action, label) => target === "bed"
+      ? this.op("g_site_bed", { sid: id, idx, action }, label)
+      : this.op("g_tend", { pid: id, action }, label);
+    const crop = status.crop && C.items[status.crop];
+    const growth = status.ready ? "Ready to harvest" : status.progress < 0.25 ? "Sprouting" : "Growing";
+    if (status.legacy) {
+      return `<p><b>Amberfruit</b> · ${growth} (${Math.floor(status.progress * 100)}%)</p>${status.ready ? amber("harvest", "Harvest") : ""}`;
+    }
+    const seedButtons = Object.entries(C.crops).filter(([, c]) => inv[c.seed]).map(([k, c]) =>
+      act("plant", `Plant ${C.items[k].name}`, c.seed, { ok: "Planted." }));
+    if (target !== "plot" && inv.seed) seedButtons.push(amber("plant", "Plant Amberfruit"));
+    const canClear = target === "plot" && (g.me.role === "admin" || g.me.settings?.build !== false);
+    const soil = ["Depleted", "Low", "Good", "Rich"][status.fertility];
+    const water = status.moisture ? `Moisture ${status.moisture}%` : crop && !status.ready ? "Dry · growth paused" : "Dry soil";
+    const compost = status.fertility >= 3 ? [] : ["amberfruit", ...Object.keys(C.crops)].filter((item) => inv[item] >= 2)
+      .map((item) => act("compost", `Compost 2 ${C.items[item].name.toLowerCase()}`, item, { alt: true, ok: "Compost spread." }));
+    return `<p><b>${crop ? esc(crop.name) : "Empty soil"}</b>${crop ? ` · ${growth} (${Math.floor(status.progress * 100)}%)` : ""}</p>
+      <p class="touch-hint">${water} · ${soil} fertility${status.pests ? " · Pests may reduce the harvest" : ""}</p>
+      <div class="btn-row">${crop ? (status.ready ? act("harvest", "Harvest") : "") : seedButtons.join("")}
+      ${status.ready ? "" : act("water", "Water", undefined, { alt: status.moisture > 0, disabled: status.moisture >= 100, ok: "Watered." })}
+      </div>
+      ${!crop && !seedButtons.length ? '<p class="touch-hint">Buy seeds at the colony exchange by the Fernwild path.</p>' : ""}
+      ${compost.length ? `<div class="btn-row">${compost.join("")}</div>` : ""}
+      ${!crop && canClear ? act("clear", "Clear to grass", undefined, { alt: true, ok: "Cleared." }) : ""}`;
   }
 
   build_room() {
@@ -473,16 +522,12 @@ export class Hud {
           : `<p class="touch-hint">${esc(g.nameOf(s.owner))} keeps this shed private.</p>`;
         if (mine || admin) body += `<h4>Who can use it</h4><div class="btn-row">${this.op("g_site_access", { sid, access: "family" }, "The family", { alt: priv })}${this.op("g_site_access", { sid, access: "owner" }, "Just " + (mine ? "me" : esc(g.nameOf(s.owner))), { alt: !priv })}</div>`;
       } else if (s.bp === "greenhouse") {
-        const beds = s.data.beds || [];
-        const grow = 240 * 0.6;
-        body = beds.map((b, i) => {
-          if (b.planted == null) return `<div class="recipe"><div class="bp-glyph">${i + 1}</div><div><b>Bed ${i + 1}</b><small>Empty</small></div>${this.op("g_site_bed", { sid, idx: i, action: "plant" }, "Plant a seed", { disabled: !p.inv?.seed, ok: "Planted." })}</div>`;
-          const left = grow - (g.planetT - b.planted);
-          return left > 0 ? `<div class="recipe"><div class="bp-glyph">${i + 1}</div><div><b>Bed ${i + 1}</b><small>Growing · about ${Math.ceil(left / 60)} min of play</small></div></div>`
-            : `<div class="recipe"><div class="bp-glyph">${i + 1}</div><div><b>Bed ${i + 1}</b><small>Ripe!</small></div>${this.op("g_site_bed", { sid, idx: i, action: "harvest" }, "Harvest", { ok: "Harvested." })}</div>`;
-        }).join("") + `<p class="touch-hint">Greenhouse beds ripen faster than planter boxes and give an extra fruit.</p>`;
+        const beds = W.farming?.beds?.[sid] || [];
+        body = beds.map((b, i) => `<div class="journal-entry"><h4>Bed ${i + 1}</h4>${this.farmControls(b, "bed", sid, i)}</div>`).join("") +
+          `<p class="touch-hint">Greenhouse beds grow faster and give extra produce. Water them by hand.</p>`;
       } else if (s.bp === "shelter") {
-        body = `<p class="touch-hint">Companions come here to sleep after dark, and new wild sailbacks find the valley sooner now.</p>`;
+        body = `<p>Bring your companion here and choose Rest at shelter from its panel. Companions also come here to sleep after dark.</p>
+          <p class="touch-hint">New wild sailbacks find the valley sooner now.</p>`;
       } else if (s.bp === "pond") {
         body = `<p class="touch-hint">Dug, lined and filled by the family. Glowmoths like the water at night.</p>`;
       }
@@ -498,17 +543,85 @@ export class Hud {
       ${g.build ? `<div class="btn-row" style="margin-top:10px"><button class="gbtn alt" data-a="bdesel">Done</button></div>` : ""}</div>`;
   }
 
-  panel_craft() {
-    const g = this.g, p = g.player, C = g.content;
-    const rows = Object.entries(C.recipes).map(([k, r]) => {
+  stationRecipes(station) {
+    return Object.entries(this.g.content.recipes).filter(([, recipe]) => (recipe.station || "workbench") === station);
+  }
+
+  workshopNeeds(needs) {
+    const g = this.g, inv = g.player.inv || {};
+    const canTakeChest = g.player.canTakeChest ?? (g.me.settings?.chest_take !== false);
+    const chest = canTakeChest ? g.world.chest || {} : {};
+    let can = true;
+    const html = Object.entries(needs).map(([item, n]) => {
+      const have = (inv[item] || 0) + (chest[item] || 0);
+      can = can && have >= n;
+      return `<span class="need ${have < n ? "miss" : ""}">${this.itemName(item, n)}</span>`;
+    }).join(" ");
+    return { can, html };
+  }
+
+  recipeRows(station, pid) {
+    const p = this.g.player, C = this.g.content;
+    return this.stationRecipes(station).map(([k, r]) => {
       const it = C.items[k];
-      const needs = Object.entries(r.needs).map(([n, q]) => `<span class="need ${(p.inv[n] || 0) < q ? "miss" : ""}">${q} ${esc(C.items[n].name.toLowerCase())}</span>`).join(", ");
-      const can = Object.entries(r.needs).every(([n, q]) => (p.inv[n] || 0) >= q);
+      const needs = this.workshopNeeds(r.needs);
       const have = k === "comb" && p.tools.includes("comb");
-      return `<div class="recipe">${iconImg(k)}<div><b>${esc(it.name)}${r.makes ? ` <span class="touch-hint">× ${r.makes}</span>` : ""}</b><small>${esc(it.desc)}</small><div>${needs}</div></div>
-        <button class="gbtn" data-a="craft" data-recipe="${k}" ${can && !have ? "" : "disabled"}>${have ? "Have" : "Craft"}</button></div>`;
+      const verb = station === "loom" ? "Weave" : "Craft";
+      return `<div class="recipe">${iconImg(k)}<div><b>${esc(it.name)}${r.makes ? ` <span class="touch-hint">× ${r.makes}</span>` : ""}</b><small>${esc(it.desc)}</small><div>${needs.html}</div></div>
+        <button class="gbtn" data-a="craft" data-recipe="${k}"${pid ? ` data-station="${esc(pid)}"` : ""} ${needs.can && !have ? "" : "disabled"}>${have ? "Have" : verb}</button></div>`;
     }).join("");
-    return this.head("Workbench") + `<div class="panel-body">${rows}<p class="touch-hint">Gather wood, fiber and stone in the Fernwild; alloy from the salvage.</p></div>`;
+  }
+
+  panel_craft(tab = "recipes") {
+    const tabs = this.tabs("craft", tab, [["recipes", "Recipes"], ["tools", "Tool care"]]);
+    const body = tab === "tools" ? this.toolCare() : this.recipeRows("workbench");
+    return this.head("Workbench") + `<div class="panel-body">${tabs}${body}<p class="touch-hint">Uses your bag first, then family chest stock you can take.</p></div>`;
+  }
+
+  panel_loom(pid) {
+    const loom = (this.g.world.placed || []).find((o) => o.kind === "loom" && o.id === pid);
+    if (!loom) return null;
+    return this.head("Handloom") + `<div class="panel-body">${this.recipeRows("loom", pid)}<p class="touch-hint">Make cord at the workbench.</p></div>`;
+  }
+
+  toolCare() {
+    const g = this.g, p = g.player, C = g.content;
+    const research = this.workshopNeeds(C.toolService.research);
+    const repair = this.workshopNeeds(C.toolService.repair);
+    const upgrade = this.workshopNeeds(C.toolService.reinforce);
+    const study = p.reinforcedTools ? "" : `<div class="journal-entry"><p>Experiment with a plank and cord to unlock reinforcement.</p>
+      <p>${research.html}</p>${this.op("g_tool_research", {}, "Research reinforced tools", { disabled: !research.can, ok: "Learned to reinforce tools." })}</div>`;
+    const rows = Object.entries(p.toolCondition || {}).map(([id, condition]) => {
+      const name = C.tools[id].name, lower = name.toLowerCase(), reinforced = condition.quality === "reinforced";
+      const repairButton = this.op("g_tool_service", { tool: id, action: "repair" }, `Repair ${lower}`,
+        { disabled: condition.percent >= 100 || !repair.can, ok: `Repaired ${lower}.` });
+      const upgradeButton = p.reinforcedTools && !reinforced ? this.op("g_tool_service", { tool: id, action: "reinforce" }, `Reinforce ${lower}`,
+        { disabled: !upgrade.can, ok: `Reinforced ${lower}.` }) : "";
+      return `<div class="journal-entry"><p><b>${esc(name)}</b> · ${reinforced ? "Reinforced" : "Standard"} · ${Math.round(condition.percent)}% condition</p>
+        <div class="btn-row">${repairButton}${upgradeButton}</div></div>`;
+    }).join("");
+    return `${study}<p class="touch-hint">Repair: ${repair.html}${p.reinforcedTools ? ` · Reinforce: ${upgrade.html}` : ""}</p>${rows}`;
+  }
+
+  mealEffect(meal, remaining = meal.budget) {
+    const coverage = remaining < 0.01 ? "less than 0.01 XP earned" : `your next ${Number(remaining.toFixed(2))} XP`;
+    return `+${Math.round(meal.bonus * 100)}% ${esc(this.g.content.skills[meal.skill])} on ${coverage} in that skill.`;
+  }
+
+  panel_cook() {
+    const g = this.g, C = g.content, inv = g.player.inv || {};
+    const powered = g.world.objects.solar?.powered;
+    const rows = Object.entries(C.meals).map(([item, meal]) => {
+      const dish = C.items[item];
+      const ingredients = Object.entries(meal.needs);
+      const canCook = powered && ingredients.every(([k, n]) => (inv[k] || 0) >= n);
+      const needs = ingredients.map(([k, n]) => `<span class="need ${(inv[k] || 0) < n ? "miss" : ""}">${this.itemName(k, n)}</span>`).join(" ");
+      return `<div class="recipe"><div class="bp-glyph" aria-hidden="true">◒</div><div><b>${esc(dish.name)}</b>
+        <small>${this.mealEffect(meal)}</small><div>${needs}</div></div>
+        ${this.op("g_cook", { recipe: item }, `Cook ${dish.name.toLowerCase()}`, { disabled: !canCook, ok: `Cooked ${dish.name.toLowerCase()}.` })}</div>`;
+    }).join("");
+    return this.head("Cottage stove") + `<div class="panel-body">
+      <p class="touch-hint">${powered ? "Cook with ingredients from your bag. Eat the meal from your bag when you want its bonus." : "Clean the solar panels to power the stove."}</p>${rows}</div>`;
   }
 
   panel_journal(tab = "finds") {
@@ -555,10 +668,11 @@ export class Hud {
     const rel = g.player.rel?.[cid] || { trust: 0, fam: 0, hand: 0, food: 0, chase: 0, cmd: {} };
     const mine = rec.owner === g.me.id;
     const simple = g.me.settings?.simple;
-    const [title, why] = BEHAVIOR_TEXT[c.beh] || ["…", ""];
+    const care = g.world.companionCare?.[cid];
+    const [title, why] = care?.napping ? ["Napping", "Resting at the sailback shelter."] : (BEHAVIOR_TEXT[c.beh] || ["…", ""]);
     let reason = why;
-    if (c.beh === "flee" && c.why === "memory") reason = "It remembers being chased.";
-    if (c.beh === "investigate" && c.lookAt === g.me.id) {
+    if (!care?.napping && c.beh === "flee" && c.why === "memory") reason = "It remembers being chased.";
+    if (!care?.napping && c.beh === "investigate" && c.lookAt === g.me.id) {
       const comfort = Math.round(g.creatures.comfort(c, { id: g.me.id, relAll: { [cid]: rel } }));
       reason = `Curious about you. It's comfortable about ${Math.max(1, Math.round(comfort / 40))} steps away.`;
     }
@@ -569,6 +683,18 @@ export class Hud {
     const offering = g.offer && g.offer.cid === cid;
     const canBond = !rec.owner && trust >= C.trustBond && rel.hand >= C.bondFeeds;
     const bar = (label, v, color) => `<div class="drive"><span>${label}</span><span class="bar"><i style="width:${Math.round(v * 100)}%;${color ? `background:${color}` : ""}"></i></span><span>${Math.round(v * 100)}</span></div>`;
+    let carePanel = care ? `<h4>Care</h4>${bar("Fullness", care.fullness, "#ef9f45")}${bar("Rest", care.rest, "#a99be0")}` : "";
+    if (care && mine) {
+      const settings = C.companionCare;
+      const close = Math.hypot(g.meState.x - c.x, g.meState.y - c.y) <= settings.reach;
+      const shelter = g.companionShelter(c);
+      const tip = care.napping ? "A command will wake it early." : !close ? "Get a little closer to care for your companion." :
+        !shelter ? "Bring your companion beside a finished shelter to rest." : care.rest >= settings.napBelow ? "Your companion is well rested." : "A short nap restores rest.";
+      carePanel += `<div class="btn-row">
+        ${this.op("g_companion_care", { cid, action: "feed" }, "Feed amberfruit", { disabled: !amber || !close || care.napping || care.fullness >= settings.feedBelow, ok: "Your companion ate an amberfruit." })}
+        ${this.op("g_companion_care", { cid, action: "nap" }, "Rest at shelter", { alt: true, disabled: !close || !shelter || care.napping || care.rest >= settings.napBelow, ok: "Your companion settled down for a nap." })}
+        </div><p class="touch-hint">${tip}</p>`;
+    }
     let actions = "";
     if (canBond) {
       actions += `<h4>It trusts you</h4><p class="touch-hint">It nuzzled your hand. Give it a name to make it your companion.</p>
@@ -592,15 +718,15 @@ export class Hud {
         ${simple ? "" : `<h4>What it has learned from you</h4>${C.commands.map((k) => bar(k[0].toUpperCase() + k.slice(1), strengths[k] || 0, "#8fd0a0")).join("")}`}`;
     }
     const drives = simple ? "" : `<h4>Drives</h4>
-      ${bar("Hunger", c.drives.hunger, "#ef9f45")}${bar("Energy", c.drives.energy, "#a99be0")}${bar("Curiosity", c.drives.curiosity, "#f2c45a")}${bar("Fear", c.drives.fear, "#ec6a4c")}
+      ${care ? "" : bar("Hunger", c.drives.hunger, "#ef9f45") + bar("Energy", c.drives.energy, "#a99be0")}${bar("Curiosity", c.drives.curiosity, "#f2c45a")}${bar("Fear", c.drives.fear, "#ec6a4c")}
       <h4>Its memories of you</h4>
       ${bar("Food", rel.food || 0, "#f0a43a")}${bar("Being chased", rel.chase || 0, "#ec6a4c")}
       <p class="touch-hint">Watched for ${Math.round((rel.fam || 0) / 60)} min · fed from hand ${rel.hand || 0}×</p>`;
     return this.head(rec.name || "Sailback") + `<div class="panel-body">
       <p class="touch-hint" style="margin-top:-4px">${ownerLine}</p>
-      <div class="thought"><span class="ico">${THOUGHT_ICON[c.mood] || "🍃"}</span><div><b>${esc(title)}</b><small>${esc(reason)}</small></div></div>
+      <div class="thought"><span class="ico">${THOUGHT_ICON[care?.napping ? "sleepy" : c.mood] || "🍃"}</span><div><b>${esc(title)}</b><small>${esc(reason)}</small></div></div>
       ${bar("Your trust", trust / 100, "#e9c77f")}
-      ${actions}${drives}
+      ${carePanel}${actions}${drives}
       ${!rec.owner ? `<div class="btn-row"><button class="gbtn ${g.soft ? "" : "alt"}" data-a="soft">${g.soft ? "Walking softly ✓" : "Walk softly"}</button></div>
         <p class="touch-hint">Moving softly (or holding Shift) lets you get closer without startling it.</p>` : ""}
     </div>`;

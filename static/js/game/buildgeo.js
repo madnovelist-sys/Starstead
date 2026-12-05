@@ -45,6 +45,10 @@ export function checkSpot(C, W, scene, poly, { flat = false, ignore = [], site =
   const sc = C.scenes[scene];
   if (sc.room) { const r = sc.room; if (!poly.every(([x, y]) => x >= r.x0 && x <= r.x1 && y >= r.z0 && y <= r.z1)) return "There's no room there."; }
   else if (!poly.every(([x, y]) => pointInPoly(x, y, sc.walk))) return "There's no room there.";
+  const cs = C.groundCell;
+  if (scene === "homestead" && Object.values(W.farming?.plots || {}).some((p) => overlap(poly, rect(p.x, p.y, cs, cs)))) {
+    return "Keep the garden square clear.";
+  }
   for (const ob of sc.obstacles) if (overlap(poly, ob, 2)) return "Something is already there.";
   const spots = [...C.exits.filter((e) => e.scene === scene).map((e) => [e.anchor[0], e.anchor[1], 52]),
     ...Object.values(C.objects).filter((o) => o.scene === scene).map((o) => [o.anchor[0], o.anchor[1], 30]),

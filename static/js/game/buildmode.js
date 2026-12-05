@@ -96,6 +96,7 @@ export const BuildMode = {
       if (this.placing) { this.placing = null; this.hud.notice("Cancelled."); }
       else if (this.build?.moving) { this.build.moving = null; this.hud.notice("Left where it was."); }
       else if (this.build?.plan) { this.build.plan = null; this.hud.open("build", "buildings"); }
+      else if (this.build?.till) { this.build.till = false; this.hud.open("build", "ground"); }
       else if (this.build?.brush) { this.build.brush = null; this.hud.renderPanel(true); }
       else if (this.build?.sel) { this.deselect(); }
       else this.toggleBuild(false);
@@ -113,6 +114,7 @@ export const BuildMode = {
     if (!this.build) return false;
     if (this.build.moving) { this.dropMove(); return true; }
     if (this.build.plan) { this.tryPlan(); return true; }
+    if (this.build.till) { this.chooseGardenCell(w); return true; }
     if (this.build.brush) { this.beginGroundStroke(w); return true; }
     const pk = this.v3?.pick(e.clientX, e.clientY);
     if (pk && (pk.kind === "placed" || pk.kind === "site")) { this.select(pk.kind, pk.id); return true; }
@@ -262,9 +264,27 @@ export const BuildMode = {
 
   // ------------------------------------------------------------------ landscaping
   cellAt(x, y) { const cs = this.content.groundCell; return [Math.floor(x / cs), Math.floor(y / cs)]; },
+  gardenCell(w) {
+    const cs = this.content.groundCell;
+    const [width, height] = this.scene.size;
+    const [i, j] = this.cellAt(w.x, w.y);
+    if (!Number.isInteger(i) || !Number.isInteger(j) || i < 0 || j < 0 || i >= width / cs || j >= height / cs) return null;
+    return { id: j * (width / cs) + i, x: (i + 0.5) * cs, y: (j + 0.5) * cs };
+  },
+  chooseGardenCell(w) {
+    const cell = this.gardenCell(w), cs = this.content.groundCell;
+    if (!cell || this.v3?.ground2?.cells[cell.id] ||
+        G.checkSpot(this.content, this.world, this.sceneId, G.rect(cell.x, cell.y, cs, cs), { site: true })) {
+      this.hud.notice("Choose an open square of grass.");
+      return;
+    }
+    this.toggleBuild(false);
+    this.goInteract({ kind: "till", ...cell, stand: [cell.x, cell.y] });
+  },
   cellOk(i, j) {
     const cs = this.content.groundCell, sc = this.scene;
     const x = (i + 0.5) * cs, y = (j + 0.5) * cs;
+    if (this.world.farming?.plots?.[j * (sc.size[0] / cs) + i]) return false;
     if (!pointInPoly(x, y, sc.walk) || sc.obstacles.some((ob) => pointInPoly(x, y, ob))) return false;
     return !(this.world.sites || []).some((s) => s.scene === this.sceneId && pointInPoly(x, y, G.sitePoly(this.content, s)));
   },
@@ -343,6 +363,7 @@ export const BuildMode = {
     if (!b) return null;
     if (b.moving) return { label: `Moving: ${C.items[b.moving.kind].name}`, hint: keys, buttons: [{ a: "bcancel", label: "Cancel", alt: true }] };
     if (b.plan) return { label: `Planning: ${C.blueprints[b.plan.bp].name}`, hint: keys, buttons: [{ a: "bcancel", label: "Cancel", alt: true }] };
+    if (b.till) return { label: "Till a garden square", hint: "Choose an open square of grass.", buttons: [{ a: "bcancel", label: "Cancel", alt: true }] };
     if (b.brush) return { label: b.brush.kind ? C.ground[b.brush.kind].name : "Clearing ground", hint: "Drag over the grass to lay it. Esc to stop.", buttons: [{ a: "bcancel", label: "Stop", alt: true }] };
     if (this.working) return { label: "Working…", buttons: [] };
     return { label: "Build mode", hint: "Click something to select it.", buttons: [{ a: "build", label: "Done", key: "B" }] };
@@ -373,10 +394,16 @@ export const BuildMode = {
   async buildAction(a, d) {
     switch (a) {
       case "build": this.toggleBuild(); return true;
-      case "btab": if (this.build) { this.build.tab = d.tab; this.build.sel = null; this.build.brush = null; } this.hud.open("build", d.tab); return true;
+      case "btab": if (this.build) { this.build.tab = d.tab; this.build.sel = null; this.build.brush = null; this.build.till = false; } this.hud.open("build", d.tab); return true;
       case "bplace": this.startPlacing(d.item); return true;
       case "bplan": this.startPlan(d.bp); return true;
       case "bbrush": this.build.brush = { kind: Number(d.kind), size: this.build.brush?.size || 2 }; this.hud.renderPanel(true); return true;
+      case "btill":
+        this.build.brush = null;
+        this.build.sel = null;
+        this.build.till = true;
+        this.hud.close();
+        return true;
       case "bsize": if (this.build.brush) this.build.brush.size = Number(d.size); else this.build.brushSize = Number(d.size); this.hud.renderPanel(true); return true;
       case "bsnap": this.snap = !this.snap; this.hud.renderPanel(true); return true;
       case "bcancel": this.buildKey("escape", {}); return true;

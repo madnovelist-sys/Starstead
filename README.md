@@ -1,4 +1,27 @@
-# Starstead 1.0 (alpha 5): a rebuild
+# Starstead 1.0 (alpha 14) · Hand-drawn
+
+**New in alpha 14 (the colonist, redrawn).** Your colonist is now the same inked, cel-painted figure everywhere: walking around the homestead, on the Me page, and in the little portraits beside each name. It's a proper model sheet in the animation style, so it reads right from every side instead of being a flat cut-out. Hair was rebuilt from scratch: each style is a real cap that follows the hairline and closes over the crown (no more beanie or helmet look), with its own locks, fringe, bun, braid or ponytail. Faces get a clean cel shadow instead of blotchy patches, a drawn mouth with a hint of a smile, and the features stay crisp close up but simplify at game distance so they don't turn into scribbles. The stance is looser, hands are in proportion, the jacket has a turned-down collar, and the boots sit on shaped soles instead of flat slabs. Nothing about play changes, and alpha 13 saves load as they are.
+
+**New in alpha 13 (hand-drawn pass).** The whole valley is drawn now, not just the plants and the colonist. Every model (the cottage, pump, solar array, kiosk, salvage, furniture, outbuildings, crops and the sailbacks) is painted in flat cel colour with hard-edged shadow shapes and outlined in plum-brown ink. Silhouettes get the heaviest line, folds and corners a lighter one, and lines swell and thin along their length like a brush. Lines fade into the haze toward the horizon, so the far hills read as a painted backdrop. A gouache-and-paper finish sits over the frame. The grass is drawn tufts, with a few odd alien ones near the edges, and the homestead paths are brushed onto the ground with worn edges and the odd pebble. Lamps, the stove and lanterns are gentler, so the cottage glows warmly at night instead of blowing out. Nothing about play changes, and alpha 12 saves load as they are.
+
+**New in alpha 12.** Play as an inked, cel-shaded colonist with an eight-frame walk cycle. **Me → Appearance** previews the same artwork at different angles, including the Female option, six face sliders, twelve hairstyles, and interchangeable workwear. The Homestead and Fernwild have illustrated trees, rocks, and alien plants. Cottage lighting is softer, and the workshop and dashboard have new painted artwork.
+
+**New in alpha 11 (workwear avatars):** Choose **Male** or **Female** in **Me → Appearance**. Both avatars use the same face sliders, hairstyles, colors, and workwear choices. The jacket sleeves and trousers bend as continuous pieces around the elbows and knees, and the new faces, hands, boots, and layered hairstyles show in the creator and in play. Existing characters keep their appearance choices and start with the Male option.
+
+**New in alpha 10 (frontier art preview):** Open **Me → Appearance** to rotate or zoom in on the same avatar model used in play. Try four facial sliders, eight hairstyles, and separate frontier tops, trousers, and boots. Every clothing slot keeps an article equipped. The outdoor workbench is now waist-high, and the cottage windows and porch light give off a gentler glow after dark.
+
+**New in alpha 9 (companion care):** A bonded sailback's panel shows its fullness and rest, even in simplified mode. Feed it amberfruit nearby or stock a feeder it can reach. Bring it to a finished sailback shelter and choose **Rest at shelter** for a short nap. A command wakes it early. Care follows active household play time and carries across sessions.
+
+**New in alpha 8 (crafting and tool care):** At the restored workbench, split spindlewood into planks and twist silverleaf fiber into cord. Craft and place a handloom to weave cord into cloth. The workbench's **Tool care** tab lets you repair worn cleaning tools with fiber and research reinforcement by experimenting with a plank and cord. Reinforce a tool with planks, woven cloth, and salvaged alloy to make it faster and longer-lasting. Worn tools clean more slowly and still work at zero condition. Both stations use your bag first, then any family chest stock you are allowed to take.
+
+**New in alpha 7 (cooking):** Sweep the solar panels to power the stove. Inside the cottage, select the stove to cook garden stew, emberpepper hash, or berry porridge from your harvest. Ingredients come from your bag. Eat a serving from the bag for a 25% bonus on the next 20 XP in Foraging, Restoration, or Crafting, depending on the dish. The bonus lasts until used, and you can have one meal bonus at a time. You can also give meals to other household members.
+
+**New in alpha 6 (farming):**
+
+- Buy Sunroot, Glassbean, Emberpepper, and Moongrain seeds at the **colony exchange** by the Fernwild path. Sell the harvested crops there. Each harvest returns a seed for the next planting.
+- At the homestead, choose **Build → Ground → Till soil** and click or tap a square of open grass. You can also grow these crops in a planter or one of the three beds in a finished greenhouse.
+- Tend a square or container to plant, water, or compost. Two units of produce are enough to improve the soil. Glassbeans put fertility back into the ground, Sunroot yields more in rich soil, Emberpepper resists pests, and Moongrain takes longer to ripen.
+- Rain waters outdoor crops. Dry crops pause until watered, and the whole garden pauses when the household is away. Greenhouse beds need hand watering, grow faster, and protect plants from pests. Existing amberfruit keeps its original growing rules.
 
 **New in alpha 5 (building and decorating):**
 - **Build mode** (B, or the hammer button): click anything you've placed to move it (M), turn it (R), paint it, share it with the family or pick it up (Delete). G turns on a grid so fences and furniture line up.
@@ -102,6 +125,8 @@ starstead/
   store.py                SQLite, household, members, PINs, sessions, chronicle
   chores.py               tasks, occurrences, timers, approvals, ledger, access gate, play leases
   world.py                the shared planet: restoration, gathering, crafting, creatures, discoveries
+  cooking.py              the cottage stove, recipes, and personal meals
+  workshop.py             crafting stations, tool wear, repairs, and research
   economy.py              colony tokens, the exchange, gifts, trades, family chest, stalls, requests
   social.py               noticeboard, family work sessions, personal goals
   build.py                placing, moving, painting, outbuildings, landscaping, themes, layouts, undo
@@ -112,6 +137,8 @@ static/
   js/app.js               household app (Today, Family, Chronicle, Me, Manage)
   js/api.js               fetch wrapper
   js/game/game.js         engine: camera, input, movement, interactions, rendering, network
+  js/game/ink.js          the hand-drawn look: cel materials, the ink line pass, paper and gouache finish
+  js/game/drawn.js        drawn grass tufts and the painted ground wash
   js/game/view3d.js       the 3D diorama: iso camera and rotation, sun/moon and shadows, tilt-shift,
                           landscape fade, picking, grime decals, fading what's in front of you
   js/game/models3d.js     sculpted miniatures: people, sailbacks, cottage, pump, panels, salvage, trees
@@ -128,7 +155,7 @@ tests/                    python3 -m unittest discover -s tests
 
 Design rules the code enforces: the server owns everything durable (balances, items, dirt, trust, bonds) and the browser only renders and proposes. All writes go through one lock and one transaction, so credit and items can't be duplicated. Rewards credit once through an append-only ledger. World time only advances during active household play. Creature behaviour runs on one "scene host" browser per scene and is published to the others; the server validates what creatures did (it won't accept "ate from your hand" unless you really held fruit out).
 
-Run the tests with `python3 -m unittest discover -s tests` (61 tests, including the design doc's acceptance criteria and a real-HTTP run). `STARSTEAD_DEBUG=1` enables a test-only `g_debug` action used by browser playtests; leave it off for real play.
+Run the Python tests with `python3 -m unittest discover -s tests` and the browser UI checks with `node --test tests/*.mjs`. `STARSTEAD_DEBUG=1` enables a test-only `g_debug` action used by browser playtests; leave it off for real play.
 
 Decisions made for this slice (the design doc listed them as open): browser game on a home-network Python server; the 4 AM reset in the household's time zone; a planetary day of about 17 real minutes of active play with short nights; scenes are 3D with ground coordinates at 40 units to the metre (homestead and Fernwild 1000×800, the cottage room 480×340); grime stored as coarse cells per surface; creature simulation hosted by one browser per scene.
 

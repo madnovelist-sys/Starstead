@@ -78,12 +78,12 @@ export class NavGrid {
     return null;
   }
 
-  lineClear(ax, ay, bx, by) {
+  lineClear(ax, ay, bx, by, walkable = (x, y) => this.walkable(x, y)) {
     const d = Math.hypot(bx - ax, by - ay);
     const n = Math.ceil(d / 4);
     for (let k = 1; k <= n; k++) {
       const t = k / n;
-      if (!this.walkable(ax + (bx - ax) * t, ay + (by - ay) * t)) return false;
+      if (!walkable(ax + (bx - ax) * t, ay + (by - ay) * t)) return false;
     }
     return true;
   }
