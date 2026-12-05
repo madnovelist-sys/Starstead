@@ -239,6 +239,72 @@ def record_hands(body, arm):
         print(f"  hand {s}: points {len(pts)}, axis and normal {arm[f'hand_{s}'][:]}")
 
 
+def smoothstep(x, a, b):
+    t = np.clip((x - a) / (b - a), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+FACE_ROLES = ("Body", "Eyes", "Brows", "Mouth", "Hair")
+
+
+def add_face_shapes(joined):
+    """One shape key per face slider on the Me page, at the slider's top (100). The game sets
+    each key between -1 (slider at 0) and +1, so 50 is the face as modelled. Every piece of the
+    head follows the same displacement, so the brows, mouth and hair stay on the skin and the
+    eyeballs stay in their lids."""
+    body = joined["Body"]
+    co = lambda o: np.array([v.co[:] for v in o.data.vertices]) / SCALE        # metres
+    eyes = co(joined["Eyes"])
+    eye = {side: eyes[np.sign(eyes[:, 0]) == side].mean(axis=0) for side in (-1, 1)}
+    eye_z = eye[1][2]
+    front = {side: np.array([c[0], eyes[:, 1].min() + 0.006, c[2]]) for side, c in eye.items()}
+    sets = np.zeros(len(body.data.polygons), dtype=np.int32)
+    body.data.attributes[".sculpt_face_set"].data.foreach_get("value", sets)
+    bco = co(body)
+    nose = sorted({v for p in body.data.polygons if sets[p.index] == 45 for v in p.vertices})
+    tip = bco[nose][np.argmin(bco[nose][:, 1])]
+    print(f"  face landmarks: eyes at z {eye_z:.3f}, nose tip {tip.round(3)}")
+
+    def gauss(p, centre, sx, sy, sz):
+        d = p - centre
+        return np.exp(-(d[:, 0] ** 2 / (2 * sx * sx) + d[:, 1] ** 2 / (2 * sy * sy) + d[:, 2] ** 2 / (2 * sz * sz)))
+
+    def field(name, p):
+        x, y, z = p[:, 0], p[:, 1], p[:, 2]
+        d = np.zeros_like(p)
+        above_neck = smoothstep(z, 1.44, 1.50)
+        if name == "face_width":                # the whole head 12% wider
+            d[:, 0] = 0.12 * x * smoothstep(z, 1.47, 1.53)
+        elif name == "face_length":             # 7% taller, from the chin up
+            d[:, 2] = 0.07 * (z - 1.48) * above_neck
+        elif name == "jaw":                     # the lower face widens or narrows
+            d[:, 0] = 0.16 * x * smoothstep(eye_z - z, 0.017, 0.115) * above_neck
+        elif name == "nose":                    # a bigger, prouder nose
+            g = gauss(p, tip, 0.014, 0.014, 0.016)
+            d[:, 0] = 0.12 * (x - tip[0]) * g
+            d[:, 1] = -0.006 * g
+        elif name == "eyes":                    # eyes set wider apart, the lids with them
+            side = np.sign(x)
+            g = sum(gauss(p, front[s], 0.024, 0.03, 0.024) * (side == s) for s in (-1, 1))
+            d[:, 0] = side * 0.006 * g * smoothstep(np.abs(x), 0.0, 0.02)
+        elif name == "brow_height":             # the brow ridge and brows lift
+            g = np.exp(-((z - (eye_z + 0.042)) ** 2) / (2 * 0.014 ** 2))
+            d[:, 2] = 0.005 * g * (1 - smoothstep(np.abs(x), 0.06, 0.085)) * smoothstep(-y, 0.03, 0.07)
+        return d
+
+    for role in FACE_ROLES:
+        obj = joined[role]
+        p = co(obj)
+        obj.shape_key_add(name="Basis", from_mix=False)
+        for name in ("face_width", "face_length", "jaw", "nose", "eyes", "brow_height"):
+            d = field(name, p)
+            if np.abs(d).max() < 1e-4:          # under a tenth of a millimetre: not worth a key
+                continue
+            key = obj.shape_key_add(name=name, from_mix=False)
+            key.data.foreach_set("co", ((p + d) * SCALE).ravel())
+        print(f"  {role}: face shapes {[k.name for k in obj.data.shape_keys.key_blocks][1:]}")
+
+
 def apply_modifiers(obj):
     for m in list(obj.modifiers):
         with bpy.context.temp_override(object=obj, active_object=obj):
@@ -276,7 +342,14 @@ def main(out):
             assign(o, [{"Head": 1.0}] * len(o.data.vertices))
         elif o.name.startswith(FOOT_PIECES):
             side = "L" if (o.matrix_world @ o.data.vertices[0].co).x > 0 else "R"
-            assign(o, [{f"Foot_{side}": 1.0}] * len(o.data.vertices))
+            # the boot's shaft bends with the shin above the ankle, so it stays inside the trouser leg
+            # when the foot stays flat and the shin leans
+            ankle = arm.data.bones[f"Foot_{side}"].head_local.z
+            ws = []
+            for v in o.data.vertices:
+                up = float(smoothstep((o.matrix_world @ v.co).z, ankle + 0.015, ankle + 0.085))
+                ws.append({f"Foot_{side}": 1.0 - up, f"Shin_{side}": up} if up > 0 else {f"Foot_{side}": 1.0})
+            assign(o, ws)
     for name in ("Shirt", "Trousers", "Body"):
         apply_modifiers(bpy.data.objects[name])
     # one object per role
@@ -297,7 +370,8 @@ def main(out):
         o.location = o.location * SCALE
         o.scale = o.scale * SCALE          # the eyes carry the head's 0.88 in their own scale
         select_only(o)
-        bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    add_face_shapes(joined)
     for o in joined.values():
         o.parent = arm
         mod = o.modifiers.new("Skeleton", "ARMATURE")
@@ -321,7 +395,7 @@ def main(out):
     print("  total tris", tris)
     bpy.ops.export_scene.gltf(
         filepath=out, export_format="GLB", use_selection=False, export_apply=False,
-        export_skins=True, export_animations=False, export_morph=False,
+        export_skins=True, export_animations=False, export_morph=True, export_morph_normal=True,
         export_texcoords=False, export_normals=True, export_materials="EXPORT",
         export_yup=True, export_cameras=False, export_lights=False, export_extras=True,
     )

@@ -143,7 +143,7 @@ def straighten_trousers(body, regions):
         d = co[idx, :2] - centre
         r = np.linalg.norm(d, axis=1)
         # straight from knee to hem, widening into the thigh; a soft maximum, not a hard edge
-        target = np.where(z < 0.50, 0.064, 0.064 + (z - 0.50) * 0.09)
+        target = np.where(z < 0.50, 0.060, 0.060 + (z - 0.50) * 0.085)
         k = 0.012
         new_r = k * np.log(np.exp(r / k) + np.exp(target / k))
         # fade the effect out at the top of the thigh
@@ -162,6 +162,93 @@ def slim_torso(body, amount=0.95):
     co = co.reshape(-1, 3)
     w = smoothstep(co[:, 2], 0.85, 1.05) * (1 - smoothstep(co[:, 2], 1.40, 1.47))
     co[:, 0] *= 1 + (amount - 1) * w
+    me.vertices.foreach_set("co", co.ravel())
+    me.update()
+
+
+# Each finger's segments, knuckle to tip, as base-mesh face sets; 273 is the palm, 359 the thumb's root.
+FINGERS = {
+    "index": (278, 283, 282), "middle": (277, 279, 272), "ring": (280, 274, 275),
+    "little": (281, 286, 276), "thumb": (285, 284),
+}
+# a relaxed hand: each joint bends a little more toward the little finger (degrees, knuckle first)
+CURL = {"index": (8, 14, 7), "middle": (10, 17, 9), "ring": (12, 20, 10), "little": (14, 23, 11), "thumb": (6, 12)}
+PALM, THUMB_ROOT = 273, 359
+
+
+def rotate_about(points, pivot, axis, angles):
+    """Rotate each point about the line through `pivot` along `axis` by its own angle (radians)."""
+    axis = axis / np.linalg.norm(axis)
+    p = points - pivot
+    c, s = np.cos(angles)[:, None], np.sin(angles)[:, None]
+    return pivot + p * c + np.cross(axis, p) * s + axis * (p @ axis)[:, None] * (1 - c)
+
+
+def relax_hands(body):
+    """The base mesh holds its hands flat with the fingers spread. Curl the fingers gently and
+    draw them together, so the hands hang the way a resting hand does."""
+    me = body.data
+    co = np.zeros(len(me.vertices) * 3)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    sets = np.zeros(len(me.polygons), dtype=np.int32)
+    me.attributes[".sculpt_face_set"].data.foreach_get("value", sets)
+    verts_of = {}
+    for poly in me.polygons:
+        verts_of.setdefault(int(sets[poly.index]), set()).update(poly.vertices)
+    edges = np.zeros(len(me.edges) * 2, dtype=np.int64)
+    me.edges.foreach_get("vertices", edges)
+    a, b = edges[0::2], edges[1::2]
+    degree = np.bincount(np.concatenate([a, b]), minlength=len(co)).astype(np.float64)
+    degree[degree == 0] = 1
+
+    def soften(w, passes=3):
+        """Blend a 0/1 weight across a few rings of neighbours, so joints bend without a crease."""
+        for _ in range(passes):
+            total = np.zeros_like(w)
+            np.add.at(total, a, w[b])
+            np.add.at(total, b, w[a])
+            w = 0.5 * w + 0.5 * total / degree
+        return w
+
+    for side in (-1, 1):
+        mine = co[:, 0] * side > 0.2
+        part = {s: np.array(sorted(i for i in verts_of[s] if mine[i])) for s in [PALM, THUMB_ROOT, *sum(FINGERS.values(), ())]}
+
+        def joint(s1, s2):
+            return co[np.intersect1d(part[s1], part[s2])].mean(axis=0)
+        hand = np.concatenate([part[PALM], *(part[s] for s in sum(FINGERS.values(), ()))])
+        centre = co[hand].mean(axis=0)
+        normal = np.linalg.svd(co[hand] - centre)[2][2]
+        if normal[0] * side > 0:          # the palm faces the leg
+            normal = -normal
+        mcp = {f: joint(PALM if f != "thumb" else THUMB_ROOT, segs[0]) for f, segs in FINGERS.items()}
+        direction = {f: co[part[segs[-1]]].mean(axis=0) - mcp[f] for f, segs in FINGERS.items()}
+        direction = {f: d / np.linalg.norm(d) for f, d in direction.items()}
+        middle = direction["middle"]
+        moved = co.copy()
+        for f, segs in FINGERS.items():
+            d = direction[f]
+            curl_axis = np.cross(d, normal)
+            joints = [mcp[f]] + [joint(segs[k], segs[k + 1]) for k in range(len(segs) - 1)]
+            # the finger's segments beyond each joint, softened across the joint
+            beyond = []
+            for k in range(len(segs)):
+                w = np.zeros(len(co))
+                for s in segs[k:]:
+                    w[part[s]] = 1.0
+                beyond.append(soften(w, 4 if k == 0 else 2))
+            # tip first, so each rotation carries the bends below it
+            for k in reversed(range(len(segs))):
+                sel = beyond[k] > 1e-3
+                angles = math.radians(CURL[f][k]) * beyond[k][sel]
+                moved[sel] = rotate_about(moved[sel], joints[k], curl_axis, angles)
+            if f != "thumb":
+                # close the fan: turn the finger in the palm's plane, partway toward the middle finger
+                spread = math.atan2(np.dot(normal, np.cross(middle, d)), np.dot(middle, d))
+                sel = beyond[0] > 1e-3
+                moved[sel] = rotate_about(moved[sel], joints[0], normal, -0.45 * spread * beyond[0][sel])
+        co[mine] = moved[mine]
     me.vertices.foreach_set("co", co.ravel())
     me.update()
 
@@ -185,7 +272,8 @@ def paint_and_puff(body):
     smooth_region(body, regions, {"Trousers"}, 20)
     smooth_region(body, regions, {"Boots"}, 160, taubin=False)
     straighten_trousers(body, regions)
-    smooth_region(body, regions, {"Trousers"}, 6)
+    # iron out the ripples straightening leaves, or they shade as wavy streaks down the legs
+    smooth_region(body, regions, {"Trousers"}, 30)
     # each vertex moves out by the largest puff of the faces around it, along its normal
     puff = np.zeros(n_verts)
     for poly, region in zip(me.polygons, regions):
@@ -813,6 +901,7 @@ def main(out):
     for poly in body.data.polygons:
         poly.use_smooth = True
     feet = foot_landmarks(body)
+    relax_hands(body)
     scale_head(body)
     shrink_ears(body)
     slim_torso(body)

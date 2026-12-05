@@ -84,3 +84,29 @@ test("makeColonist shows the classic figure until the drawn one fits", async () 
   assert.equal(W.toolKind, "scrub");
   W.dispose();
 });
+
+test("in the game the face is simplified, and the Me page keeps the modelled one", async () => {
+  await loadModel();
+  const P = makeDrawnColonist({});
+  let skin = null;
+  P.root.traverse((o) => { if (o.isMesh && o.userData.part === "Skin") skin = o; });
+  const near = skin.geometry;
+  P.setInkDetail(false);
+  const far = skin.geometry;
+  assert.notEqual(far, near);
+  assert.equal(far.attributes.position, near.attributes.position);
+  assert.equal(far.morphAttributes, near.morphAttributes);
+  // a nose vertex's surface direction is rounded off; a hand's is left alone
+  let nose = -1, hand = -1;
+  const p = near.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    if (nose < 0 && p.getY(i) > 63.5 && p.getY(i) < 65 && p.getZ(i) > 6) nose = i;
+    if (hand < 0 && p.getY(i) < 40 && Math.abs(p.getX(i)) > 15) hand = i;
+  }
+  const dir = (g, i) => new Vector3().fromBufferAttribute(g.attributes.normal, i);
+  assert.ok(dir(far, nose).distanceTo(dir(near, nose)) > 0.01);
+  assert.ok(dir(far, hand).distanceTo(dir(near, hand)) < 1e-6);
+  P.setInkDetail(true);
+  assert.equal(skin.geometry, near);
+  P.dispose();
+});

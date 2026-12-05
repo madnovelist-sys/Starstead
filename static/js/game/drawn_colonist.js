@@ -18,6 +18,9 @@ const TROUSERS = { work: "#484f55", patched: "#555c54", trail: "#76634e" };
 const FIXED = { Undershirt: "#efe3c8", Sclera: "#f2ece0", Iris: "#6a4a30", Pupil: "#1e1712",
   Brass: "#ae9571", Sole: "#372f26", Laces: "#ac9374" };
 const FACE_PARTS = new Set(["Sclera", "Iris", "Pupil", "Brows", "Lips"]);
+// the Me page's face sliders: each is a shape on the model, at full strength when the slider is at 100
+const SLIDERS = ["face_width", "face_length", "jaw", "nose", "eyes", "brow_height"];
+const FOOT_LEVEL = 0.7;         // how much the feet stay level while the shins swing and lean
 
 // ------------------------------------------------------------------ loading
 let model = null, loading = null;
@@ -104,7 +107,35 @@ function prepare(scene) {
     armFix[`Forearm_${s}`] = forearm;
     armFix[`Hand_${s}`] = hand;
   }
-  return { scene, restWorld, restPos, parentWorld, order, armFix };
+  let skinFar = null;
+  scene.traverse((o) => { if (o.isMesh && o.material.name === "Skin") skinFar = roundedFace(o.geometry); });
+  return { scene, restWorld, restPos, parentWorld, order, armFix, skinFar };
+}
+
+// At game distance the face's small shapes (nose, eye sockets, cheeks) are a few pixels across,
+// so the ink draws them as a grey scribble and the shadow breaks into specks. This copy of the
+// skin shares everything but its normals, which are rounded off over the face like the classic
+// figure's, so the face takes one clean shadow shape. The Me page keeps the modelled face.
+const HEAD = { y: 65.5, z: 0.8, rx: 4.0, ry: 7.0, rz: 5.0 };   // the skull as an egg, in game units
+function roundedFace(geo) {
+  const far = new THREE.BufferGeometry();
+  far.setIndex(geo.index);
+  for (const [k, a] of Object.entries(geo.attributes)) far.setAttribute(k, k === "normal" ? a.clone() : a);
+  far.morphAttributes = geo.morphAttributes;
+  far.morphTargetsRelative = geo.morphTargetsRelative;
+  for (const g of geo.groups) far.addGroup(g.start, g.count, g.materialIndex);
+  const pos = far.attributes.position, nor = far.attributes.normal, n = new THREE.Vector3(), e = new THREE.Vector3();
+  const ss = THREE.MathUtils.smoothstep;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const ear = ss(Math.abs(x), 3.3, 3.9) * (1 - ss(z, 1.4, 2.2));
+    const w = 0.85 * ss(y, 59.5, 61.5) * ss(z, -1.5, 1.5) * (1 - ear);
+    if (w <= 0) continue;
+    e.set(x / HEAD.rx ** 2, (y - HEAD.y) / HEAD.ry ** 2, (z - HEAD.z) / HEAD.rz ** 2).normalize();
+    n.set(nor.getX(i), nor.getY(i), nor.getZ(i)).lerp(e, w).normalize();
+    nor.setXYZ(i, n.x, n.y, n.z);
+  }
+  return far;
 }
 
 function darker(tint, amount) {
@@ -184,7 +215,7 @@ export function makeDrawnColonist(look) {
       turn[`Hand_${s}`].copy(sh).multiply(el).multiply(src.armFix[`Hand_${s}`]);
       turn[`Thigh_${s}`].copy(R.hips[i].quaternion);
       turn[`Shin_${s}`].copy(R.hips[i].quaternion).multiply(R.knees[i].quaternion);
-      turn[`Foot_${s}`].copy(turn[`Shin_${s}`]);
+      turn[`Foot_${s}`].copy(turn[`Shin_${s}`]).slerp(still, FOOT_LEVEL);
     }
     turn.Head.copy(R.head.quaternion);
     turn.Neck.copy(still).slerp(R.head.quaternion, 0.35);
@@ -208,6 +239,11 @@ export function makeDrawnColonist(look) {
       Trousers: TROUSERS[L.trousers] || TROUSERS.work, Boots: L.boots === "riding" ? "#57412f" : "#6b4a32",
     };
     for (const m of meshes) m.material = M.mat(colours[m.userData.part] || "#c9764a");
+    for (const m of meshes) {
+      const shapes = m.morphTargetDictionary;
+      if (!shapes) continue;
+      for (const k of SLIDERS) if (k in shapes) m.morphTargetInfluences[shapes[k]] = Math.max(-1, Math.min(1, ((L[k] ?? 50) - 50) / 50));
+    }
   };
 
   R.setTool = (kind) => {
@@ -218,8 +254,11 @@ export function makeDrawnColonist(look) {
     if (t) R.toolSlot.add(t);
   };
 
+  // Close up (the Me page) the face is drawn in full; in the game it's simplified (see roundedFace).
+  const skin = meshes.find((m) => m.userData.part === "Skin"), skinNear = skin?.geometry;
   R.setInkDetail = (on) => {
     for (const m of R.faceDetail) m.userData.noInk = !on;
+    if (skin && src.skinFar) skin.geometry = on ? skinNear : src.skinFar;
   };
 
   // The same moves as the classic figure, joint for joint.
