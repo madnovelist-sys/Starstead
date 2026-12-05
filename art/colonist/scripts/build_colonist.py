@@ -29,6 +29,10 @@ COLOURS = {
     "Iris": "#6a4a30",
     "Pupil": "#1e1712",
     "Lips": "#c28466",
+    "Trim": "#a9633e",       # the jacket colour x 0.84, as the game darkens it for trim
+    "Brass": "#ae9571",
+    "Sole": "#372f26",
+    "Laces": "#ac9374",
 }
 HEAD_SCALE = 0.88          # about 6.3 heads tall without hair, as on the model sheet
 CHIN_Z, NECK_Z = 1.475, 1.41
@@ -384,16 +388,18 @@ def hair_shell(body, eye_z):
     return obj, top
 
 
-def hair_lock(name, tree, centre, start_elev, end_elev, azim0, sweep, lift, width, flat=0.5, segments=24, sides=12):
-    """One clump of hair: a flattened, tapered tube that follows the scalp from the hairline
-    up and back over the crown, lifted off the skull by lift(t)."""
+def hair_lock(name, tree, centre, start_elev, end_elev, lane, drift, lift, width, flat=0.5, segments=24, sides=12):
+    """One clump of hair: a flattened, tapered tube that runs in its own lane (x = lane,
+    drifting sideways by `drift`) from the hairline up and back over the crown, lifted
+    off the skull by lift(t)."""
     path = []
     for i in range(segments + 1):
         t = i / segments
         elev = math.radians(start_elev + (end_elev - start_elev) * t)
-        az = math.radians(azim0 + sweep * t)
-        d = Vector((math.sin(az) * math.cos(elev), -math.cos(az) * math.cos(elev), math.sin(elev)))
-        hit = tree.ray_cast(centre + d * 0.4, -d)
+        d = Vector((0.0, -math.cos(elev), math.sin(elev)))
+        x = lane + drift * t
+        origin = centre + Vector((x, 0, 0)) + d * 0.4
+        hit = tree.ray_cast(origin, -d)
         if hit[0] is None:
             continue
         path.append((hit[0] + hit[1] * lift(t), hit[1], t))
@@ -433,21 +439,380 @@ def add_hair(body, tree, eye_z):
     shell, top = hair_shell(body, eye_z)
     centre = Vector((0, 0.0, eye_z + 0.025))
     # (azimuth at the hairline, sweep across the crown, width, how high the quiff lifts)
-    locks = ((-44, 52, 0.056, 0.010, 58), (-20, 56, 0.064, 0.016, 54), (4, 52, 0.064, 0.018, 52),
-             (26, 44, 0.058, 0.014, 55), (46, 32, 0.048, 0.008, 60))
+    # (lane, sideways drift, width, rise, where it starts): five lanes across the head,
+    # all swept the same way, fullest at the front
+    locks = ((-0.056, 0.016, 0.050, 0.010, 60), (-0.030, 0.020, 0.056, 0.016, 54), (-0.002, 0.022, 0.058, 0.019, 52),
+             (0.026, 0.020, 0.056, 0.016, 54), (0.052, 0.014, 0.048, 0.010, 60))
     for i, (az, sweep, width, rise, start) in enumerate(locks):
         # rooted in the short hair at the hairline, lifting up off the forehead into the
         # quiff within the first third, then lying back over the crown
         def lift(t, rise=rise):
             up = min(1.0, t / 0.3) ** 0.6
             return 0.006 + 0.010 * min(1.0, t * 2) + rise * up * (1 - 0.65 * max(0.0, (t - 0.3) / 0.7))
-        hair_lock(f"Hair lock {i + 1}", tree, centre, start, 132, az, sweep, lift, width, flat=0.6)
+        hair_lock(f"Hair lock {i + 1}", tree, centre, start, 116, az, sweep, lift, width, flat=0.6)
+
+
+# ------------------------------------------------------------------ garments
+
+def split_by_material(body, names, new_name):
+    """Move the body faces painted with `names` into their own object, keeping their materials."""
+    me = body.data
+    wanted = {me.materials.find(n) for n in names}
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    part = bm.copy()
+    bmesh.ops.delete(bm, geom=[f for f in bm.faces if f.material_index in wanted], context="FACES")
+    bmesh.ops.delete(part, geom=[f for f in part.faces if f.material_index not in wanted], context="FACES")
+    bm.to_mesh(me)
+    bm.free()
+    new_me = bpy.data.meshes.new(new_name)
+    part.to_mesh(new_me)
+    part.free()
+    for m in me.materials:
+        new_me.materials.append(m)
+    obj = bpy.data.objects.new(new_name, new_me)
+    bpy.context.scene.collection.objects.link(obj)
+    for poly in new_me.polygons:
+        poly.use_smooth = True
+    return obj
+
+
+def tidy_garment(obj, passes, hems, iron=0, repuff=0.0):
+    """Iron a garment (Taubin smoothing, open edges held) and level its hems.
+    `hems` picks open edges by where they are: "bottom", "top" or "sides"."""
+    me = obj.data
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    edge_verts = {v.index for e in bm.edges if e.is_boundary for v in e.verts}
+    bm.free()
+    for loop in boundary_loop_indices(obj):
+        zs = np.array([me.vertices[i].co.z for i in loop])
+        xs = np.array([me.vertices[i].co.x for i in loop])
+        where = "sides" if abs(xs.mean()) > 0.2 else "top" if zs.mean() > 1.0 else "bottom"
+        if where in hems:
+            for i in loop:
+                me.vertices[i].co.z = zs.mean()
+    n = len(me.vertices)
+    co = np.zeros(n * 3)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    edges = np.zeros(len(me.edges) * 2, dtype=np.int64)
+    me.edges.foreach_get("vertices", edges)
+    a, b = edges[0::2], edges[1::2]
+    degree = np.bincount(np.concatenate([a, b]), minlength=n).astype(np.float64)
+    degree[degree == 0] = 1
+    movable = np.ones(n, dtype=bool)
+    movable[list(edge_verts)] = False
+    for k in range(passes + iron):
+        for step in ((0.5, -0.53) if k < passes else (0.5,)):
+            total = np.zeros_like(co)
+            np.add.at(total, a, co[b])
+            np.add.at(total, b, co[a])
+            delta = total / degree[:, None] - co
+            co[movable] += step * delta[movable]
+    me.vertices.foreach_set("co", co.ravel())
+    me.update()
+    if repuff:
+        normals = np.zeros(n * 3)
+        me.vertices.foreach_get("normal", normals)
+        co += normals.reshape(-1, 3) * repuff * movable[:, None]
+        me.vertices.foreach_set("co", co.ravel())
+        me.update()
+
+
+def boundary_loop_indices(obj):
+    """Open edges of a mesh as rings of vertex indices."""
+    me = obj.data
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    nxt = {}
+    for e in bm.edges:
+        if e.is_boundary:
+            a, b = (v.index for v in e.verts)
+            nxt.setdefault(a, []).append(b)
+            nxt.setdefault(b, []).append(a)
+    bm.free()
+    seen, loops = set(), []
+    for start in nxt:
+        if start in seen:
+            continue
+        loop, prev, cur = [], None, start
+        while cur not in seen:
+            seen.add(cur)
+            loop.append(cur)
+            options = [v for v in nxt[cur] if v != prev and v not in seen]
+            if not options:
+                break
+            prev, cur = cur, options[0]
+        if len(loop) > 8:
+            loops.append(loop)
+    return loops
+
+
+def thicken(obj, thickness=0.0025):
+    """Give a garment a little cloth thickness, so hems, cuffs and the neckline have an edge."""
+    mod = obj.modifiers.new("Cloth thickness", "SOLIDIFY")
+    mod.thickness = thickness
+    mod.offset = -1
+    mod.use_rim = True
+    mod.use_even_offset = True
+
+
+def boundary_loops(obj):
+    """The open edges of a garment, as ordered rings of world positions."""
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    edges = [e for e in bm.edges if e.is_boundary]
+    nxt = {}
+    for e in edges:
+        a, b = e.verts
+        nxt.setdefault(a, []).append(b)
+        nxt.setdefault(b, []).append(a)
+    seen, loops = set(), []
+    for start in nxt:
+        if start in seen:
+            continue
+        loop, prev, cur = [], None, start
+        while cur not in seen:
+            seen.add(cur)
+            loop.append(cur.co.copy())
+            options = [v for v in nxt[cur] if v is not prev and v not in seen]
+            if not options:
+                break
+            prev, cur = cur, options[0]
+        if len(loop) > 8:
+            loops.append(loop)
+    bm.free()
+    return loops
+
+
+def band_from_loop(name, loop, height, out, mat_name, gap_front=0.0, thickness=0.003):
+    """A band of cloth standing on a ring of points: a collar or a cuff."""
+    centre = sum(loop, Vector()) / len(loop)
+    axis = Vector((0, 0, 1)) if height[0] == "up" else height[2]
+    rise = height[1]
+    verts, faces = [], []
+    for p in loop:
+        radial = (p - centre)
+        radial -= axis * radial.dot(axis)
+        radial.normalize()
+        verts.append(p + radial * out)
+        verts.append(p + radial * (out - 0.002) + axis * rise)
+    n = len(loop)
+    for i in range(n):
+        j = (i + 1) % n
+        mid = (loop[i] + loop[j]) / 2 - centre
+        if gap_front and mid.y < 0 and abs(mid.x) < gap_front:
+            continue
+        faces.append((i * 2, j * 2, j * 2 + 1, i * 2 + 1))
+    me = bpy.data.meshes.new(name)
+    me.from_pydata([tuple(v) for v in verts], [], faces)
+    me.materials.append(material(mat_name))
+    for poly in me.polygons:
+        poly.use_smooth = True
+    obj = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(obj)
+    thicken(obj, thickness)
+    return obj
+
+
+def surface_patch(name, tree, x0, x1, z0, z1, lift, mat_name, thickness=0.002, n=8, round_bottom=0.0):
+    """A flat piece laid on a garment's front: a pocket, a flap, a placket."""
+    rows = []
+    for j in range(n + 1):
+        z = z0 + (z1 - z0) * j / n
+        row = []
+        for i in range(n + 1):
+            x = x0 + (x1 - x0) * i / n
+            # round off the bottom corners
+            if round_bottom and j == 0:
+                u = abs(2 * i / n - 1)
+                z = z0 + round_bottom * u ** 4
+            hit = tree.ray_cast(Vector((x, -0.6, z)), Vector((0, 1, 0)))
+            row.append((hit[0] + hit[1] * lift, hit[1]) if hit[0] else None)
+        rows.append(row)
+    verts, faces = [], []
+    index = {}
+    for j, row in enumerate(rows):
+        for i, cell in enumerate(row):
+            if cell:
+                index[(i, j)] = len(verts)
+                verts.append(cell[0])
+    for j in range(n):
+        for i in range(n):
+            quad = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+            if all(q in index for q in quad):
+                faces.append(tuple(index[q] for q in quad))
+    me = bpy.data.meshes.new(name)
+    me.from_pydata([tuple(v) for v in verts], [], faces)
+    me.materials.append(material(mat_name))
+    for poly in me.polygons:
+        poly.use_smooth = True
+    obj = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(obj)
+    thicken(obj, -thickness)
+    return obj
+
+
+def stud(name, tree, x, z, radius, mat_name, lift=0.002):
+    hit = tree.ray_cast(Vector((x, -0.6, z)), Vector((0, 1, 0)))
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=6, radius=1, location=hit[0] + hit[1] * lift)
+    b = bpy.context.active_object
+    b.name = name
+    b.scale = (radius, radius, radius)
+    b.rotation_euler = hit[1].to_track_quat("Z", "Y").to_euler()
+    b.scale.z = radius * 0.45
+    b.data.materials.append(material(mat_name))
+    for poly in b.data.polygons:
+        poly.use_smooth = True
+    return b
+
+
+def dress_shirt(shirt, body_tree):
+    """Band collar, front placket with brass buttons, two flapped chest pockets and cuffs."""
+    deps = bpy.context.evaluated_depsgraph_get()
+    tree = BVHTree.FromObject(shirt, deps)
+    loops = boundary_loops(shirt)
+    neck = max(loops, key=lambda l: sum(p.z for p in l) / len(l))
+    centre = sum(neck, Vector()) / len(neck)
+    rx = max(abs(p.x - centre.x) for p in neck)
+    ry_front = max(centre.y - p.y for p in neck)
+    ry_back = max(p.y - centre.y for p in neck)
+    oval = []
+    for k in range(48):
+        a = 2 * math.pi * k / 48
+        ry = ry_front if math.cos(a) > 0 else ry_back
+        # a little lower at the front, as a collar sits
+        oval.append(Vector((centre.x + math.sin(a) * rx, centre.y - math.cos(a) * ry, centre.z - 0.006 * max(0.0, math.cos(a)))))
+    band_from_loop("Collar", oval, ("up", 0.024), 0.002, "Shirt", gap_front=0.014)
+    cuffs = sorted(loops, key=lambda l: -abs(sum(p.x for p in l) / len(l)))[:2]
+    for i, loop in enumerate(cuffs):
+        centre = sum(loop, Vector()) / len(loop)
+        # up the arm, toward the shoulder
+        toward = (Vector((math.copysign(0.18, centre.x), 0, 1.40)) - centre).normalized()
+        band_from_loop(f"Cuff {'LR'[i]}", loop, ("arm", 0.032, toward), 0.0035, "Trim")
+    neck_z = sum(p.z for p in neck) / len(neck)
+    hem_z = min(sum(p.z for p in l) / len(l) for l in loops)
+    surface_patch("Placket", tree, -0.011, 0.011, hem_z + 0.004, neck_z - 0.004, 0.0015, "Trim", n=12)
+    for k in range(6):
+        z = neck_z - 0.03 - k * (neck_z - hem_z - 0.07) / 5
+        stud(f"Button {k + 1}", tree, 0.0, z, 0.0045, "Brass", lift=0.003)
+    for side in (-1, 1):
+        x0, x1 = side * 0.032, side * 0.098
+        surface_patch(f"Pocket {'L' if side > 0 else 'R'}", tree, min(x0, x1), max(x0, x1), 1.215, 1.285, 0.003, "Shirt", n=8, round_bottom=0.006)
+        surface_patch(f"Pocket flap {'L' if side > 0 else 'R'}", tree, min(x0, x1) - 0.003, max(x0, x1) + 0.003, 1.262, 1.292, 0.0055, "Trim", n=8)
+        stud(f"Pocket button {'L' if side > 0 else 'R'}", tree, side * 0.065, 1.27, 0.0035, "Brass", lift=0.007)
+    # the cream undershirt showing in the collar's front opening
+    surface_patch("Undershirt", body_tree, -0.016, 0.016, neck_z - 0.02, neck_z + 0.014, 0.004, "Undershirt", n=6)
+
+
+def boot(side, ankle, toe_y, heel_y):
+    """A chunky lace-up work boot: a merged ankle, heel, foot and toe box, on a thick lug sole."""
+    mb = bpy.data.metaballs.new(f"Boot {side}")
+    mb.resolution = 0.006
+    mb.render_resolution = 0.006
+    mb.threshold = 0.6
+    cx, cy = ankle.x, ankle.y
+    length = heel_y - toe_y
+    parts = (
+        # (centre y, centre z, radius, size x, size y, size z)
+        (cy + 0.004, 0.115, 0.050, 1.0, 1.05, 1.5),       # ankle shaft
+        (heel_y - 0.035, 0.048, 0.048, 1.0, 1.0, 0.9),     # heel
+        (cy - 0.045, 0.050, 0.052, 1.0, 1.25, 0.85),       # instep
+        (toe_y + 0.060, 0.040, 0.050, 1.05, 1.25, 0.70),   # toe box
+    )
+    for y, z, r, sx, sy, sz in parts:
+        el = mb.elements.new(type="ELLIPSOID")
+        el.co = (cx, y, z)
+        # at this threshold a metaball's surface sits at about 0.58 of its radius
+        el.radius = r / 0.58
+        el.size_x, el.size_y, el.size_z = sx, sy, sz
+    tmp = bpy.data.objects.new(f"Boot {side} source", mb)
+    bpy.context.scene.collection.objects.link(tmp)
+    bpy.context.view_layer.update()
+    deps = bpy.context.evaluated_depsgraph_get()
+    me = bpy.data.meshes.new_from_object(tmp.evaluated_get(deps))
+    bpy.data.objects.remove(tmp)
+    bpy.data.metaballs.remove(mb)
+    me.name = f"Boot {side}"
+    # flatten the bottom onto the sole
+    for v in me.vertices:
+        if v.co.z < 0.016:
+            v.co.z = 0.016
+    me.materials.append(material("Boots"))
+    for poly in me.polygons:
+        poly.use_smooth = True
+    obj = bpy.data.objects.new(f"Boot {side}", me)
+    bpy.context.scene.collection.objects.link(obj)
+    # the sole: the boot's footprint, a little proud of it all round, 2 cm thick
+    pts = np.array([(v.co.x, v.co.y) for v in me.vertices if v.co.z < 0.03])
+    centre = pts.mean(axis=0)
+    angles = np.arctan2(pts[:, 1] - centre[1], pts[:, 0] - centre[0])
+    radii = np.linalg.norm(pts - centre, axis=1)
+    ring = []
+    for a in np.linspace(-math.pi, math.pi, 48, endpoint=False):
+        near = np.abs((angles - a + math.pi) % (2 * math.pi) - math.pi) < 0.12
+        r = radii[near].max() if near.any() else radii.mean()
+        ring.append((centre[0] + math.cos(a) * (r + 0.006), centre[1] + math.sin(a) * (r + 0.006)))
+    verts = [(x, y, 0.0) for x, y in ring] + [(x, y, 0.02) for x, y in ring]
+    n = len(ring)
+    faces = [tuple(range(n))[::-1], tuple(range(n, 2 * n))]
+    faces += [(i, (i + 1) % n, n + (i + 1) % n, n + i) for i in range(n)]
+    sme = bpy.data.meshes.new(f"Sole {side}")
+    sme.from_pydata(verts, [], faces)
+    sme.materials.append(material("Sole"))
+    sole = bpy.data.objects.new(f"Sole {side}", sme)
+    bpy.context.scene.collection.objects.link(sole)
+    bevel = sole.modifiers.new("Rounded", "BEVEL")
+    bevel.width = 0.004
+    bevel.segments = 2
+    # laces: four short bars across the instep
+    deps = bpy.context.evaluated_depsgraph_get()
+    tree = BVHTree.FromObject(obj, deps)
+    for k in range(4):
+        y = cy - 0.020 - k * 0.019
+        hit = tree.ray_cast(Vector((cx, y, 0.4)), Vector((0, 0, -1)))
+        if hit[0] is None:
+            continue
+        bpy.ops.mesh.primitive_cylinder_add(vertices=8, radius=1, depth=1, location=hit[0] + hit[1] * 0.002)
+        lace = bpy.context.active_object
+        lace.name = f"Lace {side} {k + 1}"
+        lace.rotation_euler = (0, math.pi / 2, (0.25 if k % 2 else -0.25))
+        lace.scale = (0.0018, 0.0018, 0.030)
+        lace.data.materials.append(material("Laces"))
+    return obj
+
+
+def make_boots(foot_landmarks):
+    for side, (ankle, toe_y, heel_y) in foot_landmarks.items():
+        boot(side, ankle, toe_y, heel_y)
+
+
+def foot_landmarks(body):
+    me = body.data
+    co = np.zeros(len(me.vertices) * 3)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    sets = np.zeros(len(me.polygons), dtype=np.int32)
+    me.attributes[".sculpt_face_set"].data.foreach_get("value", sets)
+    foot = set()
+    for poly in me.polygons:
+        if sets[poly.index] in FOOT_SETS:
+            foot.update(poly.vertices)
+    foot = np.array(sorted(foot))
+    marks = {}
+    for side in (-1, 1):
+        f = co[foot[np.sign(co[foot, 0]) == side]]
+        ankle = f[f[:, 2] > 0.09].mean(axis=0)
+        marks["L" if side > 0 else "R"] = (Vector(ankle), f[:, 1].min(), f[:, 1].max())
+    return marks
 
 
 def main(out):
     body = bpy.data.objects["Body"]
     for poly in body.data.polygons:
         poly.use_smooth = True
+    feet = foot_landmarks(body)
     scale_head(body)
     shrink_ears(body)
     slim_torso(body)
@@ -459,6 +824,17 @@ def main(out):
     add_brows(body, tree, eye_z)
     add_mouth(tree, CHIN_Z + (1.535 - CHIN_Z) * HEAD_SCALE)
     add_hair(body, tree, eye_z)
+    # garments: the clothed parts of the body become their own pieces, and the boots are rebuilt
+    shirt = split_by_material(body, ["Shirt", "Undershirt"], "Shirt")
+    trousers = split_by_material(body, ["Trousers"], "Trousers")
+    split_by_material(body, ["Boots"], "Old feet")
+    bpy.data.objects.remove(bpy.data.objects["Old feet"])
+    tidy_garment(shirt, 60, {"bottom", "top", "sides"}, iron=25, repuff=0.004)
+    tidy_garment(trousers, 20, {"bottom", "top"})
+    for garment in (shirt, trousers):
+        thicken(garment)
+    dress_shirt(shirt, tree)
+    make_boots(feet)
     bpy.ops.wm.save_as_mainfile(filepath=out, compress=True)
     print("BUILT", out)
 
