@@ -3,6 +3,7 @@ import { api } from "./api.js";
 import * as D from "./game/draw.js";
 import { Game } from "./game/game.js";
 import { AvatarPreview, paintPortrait } from "./game/avatar_preview.js";
+import { loadDrawnColonist, onDrawnColonistReady } from "./game/drawn_colonist.js";
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -37,6 +38,9 @@ class App {
     this.filter = "all";
     this.expanded = new Set();
     this.game = null;
+    // the drawn colonist loads in the background; repaint the figures once it's here
+    loadDrawnColonist();
+    onDrawnColonistReady(() => { try { this.paint(); } catch (err) { console.warn(err); } });
     this.root.addEventListener("click", (e) => this.onClick(e));
     document.addEventListener("click", (e) => { if (e.target.closest("#modal-root")) this.onClick(e); });
     this.root.addEventListener("change", (e) => this.onChange(e));

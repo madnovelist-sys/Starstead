@@ -51,7 +51,11 @@ How the look is made (`static/js/game/ink.js`):
 - A mesh gets ink only if it's inkable. Set `userData.noInk = true` to skip one. `depthScale` adjusts line thresholds for views at a different scale, such as the avatar preview.
 - `drawn.js` has the billboard grass tufts and the painted ground wash.
 
-The colonist (alpha 14):
+The colonist (alpha 15, in progress on `avatar/blender-colonist`):
+- The new colonist is modelled in Blender. `art/colonist/scripts/build_colonist.py` builds him from Blender Studio's CC0 stylized base body, `rig_export.py` adds the skeleton and exports `static/art/colonist/colonist.glb` in game units (41 per metre, eyes where the classic figure's are), and `lookdev.py` renders review sheets. The `.blend` working files live outside the repo.
+- `drawn_colonist.js` loads that model, clones it per person, colours it from the look and poses it with the same moves as `makeHuman`, joint for joint (it lowers the modelled arms to hang straight first). `makeColonist()` is what `view3d.js` and `avatar_preview.js` call: it shows the classic figure until the model loads, and for looks the new one can't show yet (female, hairstyles other than short, hat or scarf, work vest). `?colonist=classic` or `?colonist=drawn` in the address overrides that.
+
+The classic colonist (alpha 14):
 - One 3D figure (`makeHuman` in `models3d.js`) is used in the game (`COLONIST_3D = true` in `view3d.js`), on the Me page and in portraits (`avatar_preview.js`).
 - Hair is an offset shell that follows the skull (`scalp`, `HAIR` table), plus per-style locks, masses and sweeps (`styleHair`).
 - Face shading uses smoothed normals (`smoothFaceNormals`) so the shadow is one clean shape.

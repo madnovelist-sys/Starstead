@@ -32,6 +32,7 @@ COOKIE = "starstead"
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("image/webp", ".webp")
 mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("model/gltf-binary", ".glb")
 
 
 # ===================================================================== views

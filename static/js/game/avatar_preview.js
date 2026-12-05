@@ -1,8 +1,8 @@
 // The colonist on the Me page and in the little portraits: the same 3D figure that walks
 // the valley, drawn by the same ink-and-cel pass, standing on cream paper like a model sheet.
 import * as THREE from "../vendor/three.min.js";
-import * as M from "./models3d.js";
 import { InkPass } from "./ink.js";
+import { makeColonist, onDrawnColonistReady } from "./drawn_colonist.js";
 
 const PAPER = "#efe6d2";
 
@@ -43,7 +43,7 @@ class Stage {
     const floor = new THREE.Mesh(new THREE.CircleGeometry(40, 40), new THREE.ShadowMaterial({ opacity: 0.22 }));
     floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true;
     this.scene.add(floor);
-    this.human = M.makeHuman({});
+    this.human = makeColonist({});
     this.scene.add(this.human.root);
   }
 
@@ -84,6 +84,8 @@ export class AvatarPreview {
 // ------------------------------------------------------------------ portraits
 let PORTRAITS = null;
 const portraitCache = new Map();
+// portraits painted before the drawn colonist loaded show the classic figure: paint them again
+onDrawnColonistReady(() => portraitCache.clear());
 
 /** Paint a head-and-shoulders portrait of `look` into a small canvas. Returns false without WebGL. */
 export function paintPortrait(canvas, look) {

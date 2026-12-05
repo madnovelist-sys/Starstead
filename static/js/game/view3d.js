@@ -6,6 +6,7 @@ import { daylight } from "./fx.js";
 import { FieldArt, IllustratedColonist, illustratedShadow } from "./illustrated_world.js";
 import { CelMaterial, InkPass } from "./ink.js";
 import { DrawnGrass, paintedGround } from "./drawn.js";
+import { makeColonist } from "./drawn_colonist.js";
 
 const PITCH = 0.6;               // ~34 degrees above the ground
 const DIST = 2600;
@@ -767,7 +768,7 @@ export class View3D {
   syncPerson3d(id, data, t) {
     let P = this.entities.people.get(id);
     if (!P) {
-      P = M.makeHuman(data.look);
+      P = makeColonist(data.look);
       P.setInkDetail?.(false);
       P.root.traverse((o) => { if (o.isMesh) o.userData.pick = null; });
       this.scene.add(P.root);
