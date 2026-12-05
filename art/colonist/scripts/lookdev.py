@@ -96,6 +96,7 @@ def paint_cel(objects):
 
 def setup_world(scene):
     scene.render.engine = "BLENDER_EEVEE"
+    scene.render.film_transparent = False
     scene.view_settings.view_transform = "Standard"
     scene.view_settings.look = "None"
     world = scene.world or bpy.data.worlds.new("Paper")
