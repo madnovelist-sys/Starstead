@@ -10,6 +10,7 @@ import { Hud } from "./hud.js";
 import { View3D } from "./view3d.js";
 import * as G from "./buildgeo.js";
 import { BuildMode } from "./buildmode.js";
+import { netSample, netFollow, routeAhead } from "./netsmooth.js";
 
 const WORKSHOP_ART = "/art/illustrated-workshop.jpg";
 
@@ -82,7 +83,7 @@ export class Game {
     this.running = true;
     this.last = performance.now();
     this.timers = [
-      setInterval(() => this.poll(), 400),
+      setInterval(() => this.poll(), 250),
       setInterval(() => this.beat(), 10000),
       setInterval(() => this.flushCleaning(), 260),
       setInterval(() => this.publish(), 420),
@@ -293,12 +294,14 @@ export class Game {
     }
     if (typeof live.time?.t === "number" && Math.abs(live.time.t - this.planetT) > 2) this.planetT = live.time.t;
     const seen = new Set();
+    const now = api.now();
     for (const o of live.others || []) {
       seen.add(o.id);
       let p = this.others.get(o.id);
       if (!p) { p = { ...o, phase: 0, dir: "front", vx: 0, vy: 0 }; this.others.set(o.id, p); }
       p.tx = o.x; p.ty = o.y;
-      if (p.scene !== o.scene) { p.x = o.x; p.y = o.y; }
+      if (p.scene !== o.scene) { p.x = o.x; p.y = o.y; p.net = null; p.netT = null; }
+      netSample(p, { ...o, t: o.at }, now);
       Object.assign(p, { scene: o.scene, name: o.name, appearance: o.appearance, act: o.act, tool: o.tool, moving: o.moving,
         slow: o.slow, offer: o.offer, rel: o.rel, facingNet: o.facing, reachX: o.tx, reachY: o.ty, reachH: o.th, yawNet: o.yaw });
     }
@@ -1210,12 +1213,27 @@ export class Game {
   }
 
   // ======================================================================= network
+  /** Send our position straight away when we start, stop, turn or pick a new destination, so other screens keep up. */
+  noteMotion(m) {
+    const s = this.sentMotion;
+    if (!s || !this.running) return;
+    const dest = m.path?.length ? m.path[m.path.length - 1] : null;
+    const a = Math.hypot(m.nvx || 0, m.nvy || 0), b = Math.hypot(s.vx, s.vy);
+    const turned = m.moving && s.moving && a > 5 && b > 5 && ((m.nvx * s.vx + m.nvy * s.vy) / (a * b)) < 0.92;
+    if (m.moving !== s.moving || turned || dest?.[0] !== s.dest?.[0] || dest?.[1] !== s.dest?.[1]) this.posDirty = true;
+    if (this.posDirty && !this.polling && performance.now() - (this.lastPosAt || 0) > 120) this.poll();
+  }
+
   posData() {
     const m = this.meState;
+    this.sentMotion = { moving: !!m.moving, vx: m.nvx || 0, vy: m.nvy || 0, dest: m.path?.length ? [...m.path[m.path.length - 1]] : null };
     const known = {};
     for (const [sid, info] of Object.entries(this.surfInfo)) known[sid] = info.v;
     return {
       x: Math.round(m.x * 10) / 10, y: Math.round(m.y * 10) / 10, facing: m.facing, moving: m.moving, slow: m.slow,
+      // velocity and the route ahead let other screens carry this colonist smoothly between updates
+      vx: m.moving ? Math.round(m.nvx || 0) : 0, vy: m.moving ? Math.round(m.nvy || 0) : 0, at: Math.round(api.now() * 1000) / 1000,
+      path: m.moving && m.path?.length ? routeAhead(m.path) : null,
       tool: m.tool, act: m.act,
       tx: this.is3d && this.stroke?.point && m.act === "scrub" ? Math.round(this.stroke.point.x) : m.reach ? Math.round(m.x + m.reach[0]) : null,
       ty: this.is3d && this.stroke?.point && m.act === "scrub" ? Math.round(this.stroke.point.z) : m.reach ? Math.round(m.y + m.reach[1]) : null,
@@ -1228,6 +1246,8 @@ export class Game {
   async poll() {
     if (!this.running || this.polling) return;
     this.polling = true;
+    this.posDirty = false;
+    this.lastPosAt = performance.now();
     try {
       const r = await api.act("g_pos", this.posData());
       if (!this.running) return;
@@ -1269,7 +1289,7 @@ export class Game {
     this.publishing = true;
     const events = this.creatures.events.splice(0);
     try {
-      const r = await api.act("g_publish", { states: this.creatures.publishStates(), events });
+      const r = await api.act("g_publish", { states: this.creatures.publishStates(), events, at: Math.round(api.now() * 1000) / 1000 });
       for (const res of r.result.results || []) {
         if (res.type === "ate" && res.by === this.me.id) this.onFed(res.cid, "hand");
         if (res.type === "complied" && res.by === this.me.id) this.onComplied(res.cid, res.cmd);
@@ -1338,11 +1358,13 @@ export class Game {
       let nx = m.x + vx * dt, ny = m.y + vy * dt;
       if (!this.nav.walkable(nx, ny)) { if (this.nav.walkable(nx, m.y)) ny = m.y; else if (this.nav.walkable(m.x, ny)) nx = m.x; else { nx = m.x; ny = m.y; } }
       m.x = nx; m.y = ny; moved = nx !== ox || ny !== oy;
+      m.nvx = (nx - ox) / Math.max(dt, 1e-3); m.nvy = (ny - oy) / Math.max(dt, 1e-3);
       this.checkExitWalk();
     } else if (m.path.length) {
       const [tx, ty] = m.path[0];
       const d = dist(m.x, m.y, tx, ty);
       const step = speed * dt;
+      if (d > 1e-6) { m.nvx = ((tx - m.x) / d) * speed; m.nvy = ((ty - m.y) / d) * speed; }
       if (d <= step) { m.x = tx; m.y = ty; m.path.shift(); }
       else { m.x += ((tx - m.x) / d) * step; m.y += ((ty - m.y) / d) * step; }
       moved = true;
@@ -1350,6 +1372,8 @@ export class Game {
     }
     m.vx = (m.x - ox) / dt; m.vy = (m.y - oy) / dt;
     m.moving = moved && Math.hypot(m.vx, m.vy) > 5;
+    if (!m.moving) m.nvx = m.nvy = 0;
+    this.noteMotion(m);
     if (m.moving) {
       if (this.offer?.mode === "hand") this.cancelOffer();
       if (m.act === "gather" || m.act === "pump" || m.act === "wave") m.act = null;
@@ -1378,10 +1402,9 @@ export class Game {
     // --- others: interpolate
     for (const p of this.others.values()) {
       if (p.scene !== this.sceneId) continue;
-      const k = Math.min(1, dt * 7);
       const px = p.x, py = p.y;
-      p.x += (p.tx - p.x) * k; p.y += (p.ty - p.y) * k;
-      p.vx = (p.x - px) / dt; p.vy = (p.y - py) / dt;
+      netFollow(p, dt, api.now());
+      p.vx = (p.x - px) / Math.max(dt, 1e-3); p.vy = (p.y - py) / Math.max(dt, 1e-3);
       const sp = Math.hypot(p.vx, p.vy);
       if (sp > 6 && p.act !== "scrub") {
         if (Math.abs(p.vx) > Math.abs(p.vy) * 0.85) { p.dir = "side"; p.facing = p.vx > 0 ? 1 : -1; } else p.dir = p.vy > 0 ? "front" : "back";

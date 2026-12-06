@@ -27,6 +27,19 @@ class WorldTests(unittest.TestCase):
                     p["inv"][k] = p["inv"].get(k, 0) + v
             W.save_player(self.h.st, mid, p)
 
+    def test_other_screens_get_velocity_route_and_stamp_to_glide_between_updates(self):
+        self.h.act("Pete", "g_pos", x=300, y=400, facing=1, moving=True, vx=118, vy=-20,
+                   path=[[340, 380], [400, 380], [99999, -50]])
+        o = next(o for o in self.h.act("Ada", "g_pos", x=500, y=400)["result"]["live"]["others"] if o["id"] == self.pete)
+        self.assertEqual((o["vx"], o["vy"]), (118, -20))
+        size = C.SCENES[o["scene"]].get("size", [1000, 620])
+        self.assertEqual(o["path"], [[340, 380], [400, 380], [float(size[0]), 0.0]])  # clamped to the scene
+        self.assertIsInstance(o["at"], float)                                     # when it was measured
+        # nonsense is dropped rather than relayed
+        self.h.act("Pete", "g_pos", x=300, y=400, vx=1e9, vy="fast", path=[["a", 2]])
+        o = next(o for o in self.h.act("Ada", "g_pos", x=500, y=400)["result"]["live"]["others"] if o["id"] == self.pete)
+        self.assertEqual((o["vx"], o["vy"], o["path"]), (W.MAX_NET_SPEED, None, None))
+
     def move(self, who, x, y):
         return self.h.act(who, "g_pos", x=x, y=y, facing=1, moving=False)
 

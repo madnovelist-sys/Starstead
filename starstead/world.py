@@ -311,7 +311,7 @@ def live_view(st, member):
             continue
         o = {"id": mid, **{k: pr.get(k) for k in
                            ("scene", "x", "y", "facing", "moving", "slow", "tool", "act", "tx", "ty", "th", "yaw",
-                            "name", "appearance", "offer")}}
+                            "vx", "vy", "path", "at", "name", "appearance", "offer")}}
         if pr["scene"] == me["scene"]:
             rel = player(st, mid)["rel"]
             o["rel"] = {cid: {k: r.get(k) for k in ("trust", "food", "chase", "cmd")}
@@ -323,7 +323,7 @@ def live_view(st, member):
     for cid, status in care.items():
         if status["napping"] and cid in creatures:
             x, y = status["position"]
-            creatures[cid] = {**creatures[cid], "x": x, "y": y, "beh": "sleep", "why": "shelter"}
+            creatures[cid] = {**creatures[cid], "x": x, "y": y, "vx": 0.0, "vy": 0.0, "beh": "sleep", "why": "shelter"}
     cmds = [{"cid": cid, "by": mid, "cmd": c["cmd"], "t": c["t"]}
             for (mid, cid), c in st.__dict__.get("commands", {}).items() if now - c["t"] < 12]
     return {"others": others, "creatures": creatures, "hosts": _hosts(st), "time": planet_time(st, w),
@@ -347,6 +347,37 @@ def enter(st, member):
     _spawn_wild(st, w)
     save_world(st, w, bump=False)
     return {"world": world_view(st, w), "player": player_view(st, member), "live": live_view(st, member)}
+
+
+MAX_NET_SPEED = 400.0
+
+
+def _speed(v):
+    """A reported velocity component, clamped to something a walker could do."""
+    f = _num(v)
+    return None if f is None else max(-MAX_NET_SPEED, min(MAX_NET_SPEED, f))
+
+
+def _sent_at(st, at):
+    """When the sender measured what it's reporting, on the server's clock; the server's own time if that's implausible."""
+    now = st.now()
+    f = _num(at)
+    return round(f, 3) if f is not None and now - 3.0 <= f <= now + 0.5 else now
+
+
+def _route(path, size):
+    """The next few points of a walker's route, clamped to the scene, for other screens to follow."""
+    if not isinstance(path, list):
+        return None
+    out = []
+    for q in path[:6]:
+        if not isinstance(q, (list, tuple)) or len(q) != 2:
+            return None
+        x, y = _num(q[0]), _num(q[1])
+        if x is None or y is None:
+            return None
+        out.append([max(0.0, min(float(size[0]), x)), max(0.0, min(float(size[1]), y))])
+    return out or None
 
 
 def _num(v):
@@ -374,6 +405,8 @@ def pos(st, member, data):
                "act": data.get("act") if data.get("act") in (None, "scrub", "gather", "offer", "pump", "wave") else None,
                "tx": _num(data.get("tx")), "ty": _num(data.get("ty")), "th": _num(data.get("th")),
                "yaw": _num(data.get("yaw")), "t": st.now(), "name": member["name"],
+               "vx": _speed(data.get("vx")), "vy": _speed(data.get("vy")), "path": _route(data.get("path"), size),
+               "at": _sent_at(st, data.get("at")),
                "appearance": p["appearance"]})
     offer = st.offers.get(member["id"])
     pr["offer"] = {k: offer[k] for k in ("cid", "mode", "x", "y")} if offer and offer["until"] > st.now() else None
@@ -912,11 +945,12 @@ def publish(st, member, data):
         x, y = nap or (float(s.get("x", c["x"])), float(s.get("y", c["y"])))
         st.creature_live[cid] = {
             "scene": scene, "x": x, "y": y,
+            "vx": 0.0 if nap else (_speed(s.get("vx")) or 0.0), "vy": 0.0 if nap else (_speed(s.get("vy")) or 0.0),
             "facing": 1 if (s.get("facing") or 1) >= 0 else -1,
             "beh": str(s.get("beh", ""))[:16], "mood": str(s.get("mood", ""))[:12],
             "why": str(s.get("why") or "")[:16] or None,
             "lookAt": s.get("lookAt") if isinstance(s.get("lookAt"), int) else None,
-            "dr": [float(v) for v in dr[:4]] if dr else None, "at": now}
+            "dr": [float(v) for v in dr[:4]] if dr else None, "at": now, "sent": _sent_at(st, data.get("at"))}
     results = []
     changed = False
     for ev in (data.get("events") or [])[:20]:
