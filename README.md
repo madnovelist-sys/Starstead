@@ -144,7 +144,11 @@ static/
   js/game/view3d.js       the 3D diorama: iso camera and rotation, sun/moon and shadows, tilt-shift,
                           landscape fade, picking, grime decals, fading what's in front of you
   js/game/models3d.js     sculpted miniatures: people, sailbacks, cottage, pump, panels, salvage, trees
+  js/game/drawn_colonist.js  the colonist modelled in Blender: loads art/colonist/colonist.glb, poses it,
+                          and falls back to the classic figure (makeHuman) for looks it can't show yet
   js/vendor/three.min.js  three.js r187 (MIT, see three-LICENSE.txt), bundled so it works offline
+  js/vendor/loaders, utils  three.js r187's glTF loader and its helpers, imports pointed at three.min.js
+  art/colonist/colonist.glb  the exported colonist (built by art/colonist/scripts in Blender)
   js/game/draw.js         procedural illustration for the 2D scenes: people, sailbacks, props, icons
   js/game/grime.js        scrubbable grime surfaces (hi-res masks synced as coarse cells)
   js/game/creature.js     the creature mind: drives, comfort distance, memories, commands

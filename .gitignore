@@ -3,3 +3,7 @@ __pycache__/
 *.sqlite3
 *.sqlite3-*
 .DS_Store
+
+# Blender working files and review renders stay local (big, and rebuilt by art/colonist/scripts)
+art/colonist/work/
+art/colonist/renders/
