@@ -29,7 +29,7 @@ For screenshots, headless Chrome through Playwright works, with `--use-angle=swi
 
 ## Versions
 
-- The version string is `VERSION` in `starstead/__init__.py` (currently `1.0-alpha.14`). Bump it for each release Pete will play, and add a short "New in alpha N" paragraph at the top of `README.md`, written for the family, not for developers.
+- The version string is `VERSION` in `starstead/__init__.py` (currently `1.0-alpha.15`). Bump it for each release Pete will play, and add a short "New in alpha N" paragraph at the top of `README.md`, written for the family, not for developers.
 - Releases used to be copied into numbered `Starstead-1.0-alpha.N` folders. Now git is the history: commit on a branch, push, and merge to `main` when Pete is happy with it.
 - Keep `Start Starstead.command` executable.
 
@@ -60,4 +60,4 @@ The colonist (alpha 14):
 
 ## History
 
-The project is a rebuild of Pete's earlier MVP. It went through alphas 1–5 (Claude), 8–12 (Codex: farming, cooking, workshop, companion care, illustrated cards) and 13–14 (Claude: the hand-drawn pass and the redrawn colonist). Feature specs and plans are in `docs/superpowers/`. The README's "Not yet" list and the design doc's later phases say what's still to come.
+The project is a rebuild of Pete's earlier MVP. It went through alphas 1–5 (Claude), 8–12 (Codex: farming, cooking, workshop, companion care, illustrated cards) and 13–15 (Claude: the hand-drawn pass, the redrawn colonist and smoother movement for other players and creatures). Feature specs and plans are in `docs/superpowers/`. The README's "Not yet" list and the design doc's later phases say what's still to come.
