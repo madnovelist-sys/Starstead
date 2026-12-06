@@ -1,6 +1,9 @@
 // A readable creature mind: drives + context + remembered associations + commands.
 // The scene host runs this for everyone; other players see the published result.
 
+import { netSample, netFollow } from "./netsmooth.js";
+import { api } from "../api.js";
+
 const NIGHT = (min) => min >= 21 * 60 || min < 5 * 60;
 const rnd = (a, b) => a + Math.random() * (b - a);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -250,6 +253,7 @@ export class CreatureSim {
           c.y = c.ny = care.position[1];
         }
         c.vx = c.vy = c.eatT = c.think = 0;
+        c.net = null;
         c.target = c.meal = c.lookAt = null;
         c.beh = "sleep";
         c.why = "shelter";
@@ -277,10 +281,9 @@ export class CreatureSim {
           }
         }
       } else {
-        // follow published state smoothly
-        const k = Math.min(1, dt * 5);
+        // follow the host's published state smoothly, carried along between updates
         const ox = c.x, oy = c.y;
-        c.x += (c.nx - c.x) * k; c.y += (c.ny - c.y) * k;
+        netFollow(c, dt, api.now());
         c.vx = (c.x - ox) / Math.max(dt, 1e-3); c.vy = (c.y - oy) / Math.max(dt, 1e-3);
       }
       const speed = Math.hypot(c.vx, c.vy);
@@ -407,7 +410,8 @@ export class CreatureSim {
       const c = this.list.get(id);
       if (!c) continue;
       c.nx = s.x; c.ny = s.y;
-      if (Math.hypot(c.nx - c.x, c.ny - c.y) > 200) { c.x = c.nx; c.y = c.ny; }
+      if (Math.hypot(c.nx - c.x, c.ny - c.y) > 200) { c.x = c.nx; c.y = c.ny; c.net = null; c.netT = null; }
+      netSample(c, { x: s.x, y: s.y, vx: s.vx, vy: s.vy, t: s.sent ?? s.at }, api.now());
       c.beh = s.beh || c.beh;
       c.why = s.why || null;
       c.lookAt = s.lookAt || null;
@@ -419,6 +423,7 @@ export class CreatureSim {
   publishStates() {
     return [...this.list.values()].map((c) => ({
       id: c.id, x: Math.round(c.x * 10) / 10, y: Math.round(c.y * 10) / 10, facing: c.facing, beh: c.beh,
+      vx: Math.round(c.vx || 0), vy: Math.round(c.vy || 0),
       mood: c.mood, why: c.why, lookAt: c.lookAt,
       dr: [c.drives.hunger, c.drives.energy, c.drives.curiosity, c.drives.fear].map((v) => Math.round(v * 100) / 100),
     }));
