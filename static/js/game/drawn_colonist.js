@@ -1,6 +1,9 @@
-// The colonist modelled in Blender (art/colonist/scripts): one skinned figure, loaded once from
-// static/art/colonist/colonist.glb, cloned for each person, coloured from their look and posed
-// with the same moves as the classic figure (makeHuman in models3d.js).
+// The colonist modelled in Blender (art/colonist/scripts): a skinned figure for each body (he is
+// static/art/colonist/colonist.glb, she is colonist-female.glb), each loaded once when someone
+// needs it, cloned for each person, coloured and shaped from their look and posed with the same
+// moves as the classic figure (makeHuman in models3d.js). Every hairstyle is in the model; the
+// chosen one shows (none, for bald). Every eyebrow shape is a shape on the brows; the chosen one
+// is turned on.
 //
 // makeColonist() is what the game and the Me page use. It shows the drawn figure once the model
 // has loaded and the look is one it can show; otherwise it shows the classic figure, so nobody
@@ -11,46 +14,65 @@ import { GLTFLoader } from "../vendor/loaders/GLTFLoader.js";
 import { clone as cloneSkinned } from "../vendor/utils/SkeletonUtils.js";
 import * as M from "./models3d.js";
 
-const MODEL_URL = new URL("../../art/colonist/colonist.glb", import.meta.url).href;
+const MODEL_URLS = {
+  male: new URL("../../art/colonist/colonist.glb", import.meta.url).href,
+  female: new URL("../../art/colonist/colonist-female.glb", import.meta.url).href,
+};
 const HAND_SCALE = 0.8;        // the base mesh's hands are big for a figure this size
 const GRIP = 2.4;               // from the wrist to where a tool sits in the palm
 const TROUSERS = { work: "#484f55", patched: "#555c54", trail: "#76634e" };
-const FIXED = { Undershirt: "#efe3c8", Sclera: "#f2ece0", Iris: "#6a4a30", Pupil: "#1e1712",
+const FIXED = { Undershirt: "#efe3c8", Sclera: "#f2ece0", Pupil: "#1e1712",
   Brass: "#ae9571", Sole: "#372f26", Laces: "#ac9374" };
 const FACE_PARTS = new Set(["Sclera", "Iris", "Pupil", "Brows", "Lips"]);
-// the Me page's face sliders: each is a shape on the model, at full strength when the slider is at 100
-const SLIDERS = ["face_width", "face_length", "jaw", "nose", "eyes", "brow_height"];
+// the Me page's face and body sliders: each is a shape on the model, at full strength when the
+// slider is at 100 and reversed at 0 (50 is the figure as modelled)
+const SLIDERS = ["face_width", "face_length", "jaw", "nose", "nose_width", "eyes", "brow_height", "build", "shoulders", "hips"];
 const FOOT_LEVEL = 0.7;         // how much the feet stay level while the shins swing and lean
+/** The classic figure's eye height, and the drawn man's: portraits are framed for it. */
+export const EYE_Y = 66.1;
+
+/** A slider's setting as -1 (at 0) to +1 (at 100). */
+const slider = (look, key) => Math.max(-1, Math.min(1, ((look?.[key] ?? 50) - 50) / 50));
+
+/** How tall the Height slider makes someone, next to the figure as modelled: 0.88 to 1.08. */
+export function heightScale(look) {
+  const k = slider(look, "height");
+  return 1 + k * (k < 0 ? 0.12 : 0.08);
+}
+
+const bodyOf = (look) => (look?.gender === "female" ? "female" : "male");
 
 // ------------------------------------------------------------------ loading
-let model = null, loading = null;
-const waiting = new Set();
+const models = {}, loading = {};
+const listeners = new Set();
 
-/** Start loading the model (once). Resolves to the prepared model, or null if it failed. */
-export function loadDrawnColonist() {
-  loading ||= new GLTFLoader().loadAsync(MODEL_URL)
-    .then((gltf) => useDrawnColonistModel(gltf.scene))
-    .catch((err) => { console.warn("The drawn colonist didn't load, so the classic figure stays.", err); return null; });
-  return loading;
+/** Start loading a body's model (once). Resolves to the prepared model, or null if it failed. */
+export function loadDrawnColonist(gender = "male") {
+  const kind = bodyOf({ gender });
+  loading[kind] ||= new GLTFLoader().loadAsync(MODEL_URLS[kind])
+    .then((gltf) => useDrawnColonistModel(gltf.scene, kind))
+    .catch((err) => { console.warn(`The drawn colonist (${kind}) didn't load, so the classic figure stays.`, err); return null; });
+  return loading[kind];
 }
 
-/** Use a loaded glTF scene as the drawn colonist. The loader calls this; so do the tests. */
-export function useDrawnColonistModel(scene) {
-  model = prepare(scene);
-  for (const fn of waiting) { try { fn(); } catch (err) { console.warn(err); } }
-  waiting.clear();
-  return model;
+/** Use a loaded glTF scene as one body's drawn colonist. The loader calls this; so do the tests. */
+export function useDrawnColonistModel(scene, gender = "male") {
+  const kind = bodyOf({ gender });
+  models[kind] = prepare(scene);
+  for (const fn of listeners) { try { fn(kind); } catch (err) { console.warn(err); } }
+  return models[kind];
 }
 
-/** Run `fn` once the drawn colonist can be shown (now, if it already can). */
+/** Run `fn` when a drawn colonist can be shown: now, if one already can, and again each time
+ * another body's model arrives (so what was drawn classic can be drawn again). */
 export function onDrawnColonistReady(fn) {
-  if (model) fn(); else waiting.add(fn);
+  if (Object.keys(models).length) fn();
+  listeners.add(fn);
 }
 
 /** Looks the drawn figure can show as chosen. The rest keep the classic figure for now. */
 export function drawnFits(look = {}) {
-  return (look.gender || "male") === "male" && (look.style || "short") === "short"
-    && !look.cosmetic && (look.top || "field-jacket") !== "work-vest";
+  return !look.cosmetic && (look.top || "field-jacket") !== "work-vest";
 }
 
 let choiceInAddress;
@@ -63,7 +85,7 @@ function addressChoice() {
 }
 
 /** "drawn" or "classic", for this look. */
-export function colonistKind(look = {}, ready = !!model, choice = addressChoice()) {
+export function colonistKind(look = {}, ready = !!models[bodyOf(look)], choice = addressChoice()) {
   if (!ready || choice === "classic") return "classic";
   if (choice === "drawn") return "drawn";
   return drawnFits(look) ? "drawn" : "classic";
@@ -86,6 +108,7 @@ function prepare(scene) {
   // turned so its flat faces the leg (the export notes each hand's direction and flat on the rig).
   let rig = null;
   scene.traverse((o) => { if (o.userData.hand_L) rig = o; });
+  const notes = rig?.userData || {};
   const down = new THREE.Vector3(0, -1, 0), armFix = {};
   for (const s of ["L", "R"]) {
     const upper = restPos[`Forearm_${s}`].clone().sub(restPos[`UpperArm_${s}`]).normalize();
@@ -107,17 +130,32 @@ function prepare(scene) {
     armFix[`Forearm_${s}`] = forearm;
     armFix[`Hand_${s}`] = hand;
   }
+  // The Shoulders slider: the chest widens in the model and the arms move out with it, by the
+  // export's shoulder_shift (game units) at the slider's top. Here: that shift, in each upper
+  // arm's own terms (its parent, the shoulder bone, doesn't turn).
+  const armShift = {};
+  scene.traverse((o) => {
+    const s = o.isBone && o.name.match(/^UpperArm_([LR])$/)?.[1];
+    if (!s) return;
+    const toLocal = new THREE.Matrix3().setFromMatrix4(o.parent.matrixWorld.clone().invert());
+    armShift[s] = new THREE.Vector3(s === "L" ? 1 : -1, 0, 0).applyMatrix3(toLocal);
+  });
+  const face = notes.face_far?.length === 13 ? notes.face_far : null;
   let skinFar = null;
-  scene.traverse((o) => { if (o.isMesh && o.material.name === "Skin") skinFar = roundedFace(o.geometry); });
-  return { scene, restWorld, restPos, parentWorld, order, armFix, skinFar };
+  scene.traverse((o) => { if (o.isMesh && o.material.name === "Skin") skinFar = roundedFace(o.geometry, face); });
+  return { scene, restWorld, restPos, parentWorld, order, armFix, skinFar, armShift,
+    shoulderShift: notes.shoulder_shift || 0, eyeY: notes.eye_y || EYE_Y };
 }
 
 // At game distance the face's small shapes (nose, eye sockets, cheeks) are a few pixels across,
 // so the ink draws them as a grey scribble and the shadow breaks into specks. This copy of the
 // skin shares everything but its normals, which are rounded off over the face like the classic
 // figure's, so the face takes one clean shadow shape. The Me page keeps the modelled face.
-const HEAD = { y: 65.5, z: 0.8, rx: 4.0, ry: 7.0, rz: 5.0 };   // the skull as an egg, in game units
-function roundedFace(geo) {
+// The skull as an egg, the ears, the band under the chin and the front of the face, in game
+// units: his numbers. The export notes each body's own (face_far) on the rig.
+const FACE = [65.5, 0.8, 4.0, 7.0, 5.0, 3.3, 3.9, 1.4, 2.2, 59.5, 61.5, -1.5, 1.5];
+function roundedFace(geo, face = FACE) {
+  const [hy, hz, rx, ry, rz, ear0, ear1, earZ0, earZ1, chin0, chin1, front0, front1] = face;
   const far = new THREE.BufferGeometry();
   far.setIndex(geo.index);
   for (const [k, a] of Object.entries(geo.attributes)) far.setAttribute(k, k === "normal" ? a.clone() : a);
@@ -128,10 +166,10 @@ function roundedFace(geo) {
   const ss = THREE.MathUtils.smoothstep;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    const ear = ss(Math.abs(x), 3.3, 3.9) * (1 - ss(z, 1.4, 2.2));
-    const w = 0.85 * ss(y, 59.5, 61.5) * ss(z, -1.5, 1.5) * (1 - ear);
+    const ear = ss(Math.abs(x), ear0, ear1) * (1 - ss(z, earZ0, earZ1));
+    const w = 0.85 * ss(y, chin0, chin1) * ss(z, front0, front1) * (1 - ear);
     if (w <= 0) continue;
-    e.set(x / HEAD.rx ** 2, (y - HEAD.y) / HEAD.ry ** 2, (z - HEAD.z) / HEAD.rz ** 2).normalize();
+    e.set(x / rx ** 2, (y - hy) / ry ** 2, (z - hz) / rz ** 2).normalize();
     n.set(nor.getX(i), nor.getY(i), nor.getZ(i)).lerp(e, w).normalize();
     nor.setXYZ(i, n.x, n.y, n.z);
   }
@@ -152,17 +190,23 @@ function clearSlot(group) {
 }
 
 // ------------------------------------------------------------------ the drawn figure
-/** One drawn colonist, with the same parts and calls as makeHuman's figure. */
+/** One drawn colonist, with the same parts and calls as makeHuman's figure. Its body (his or
+ * hers) is fixed when it's made: makeColonist makes a new one when the gender changes. */
 export function makeDrawnColonist(look) {
-  const src = model;
-  if (!src) throw new Error("The drawn colonist hasn't loaded yet.");
+  const gender = bodyOf(look), src = models[gender];
+  if (!src) throw new Error(`The drawn colonist (${gender}) hasn't loaded yet.`);
   const root = new THREE.Group();
   const body = new THREE.Group(); root.add(body);
   const figure = cloneSkinned(src.scene); body.add(figure);
-  const R = { root, body, look: null, kind: "drawn" };
-  const bones = {}, meshes = [];
+  const R = { root, body, look: null, kind: "drawn", gender, eyeY: src.eyeY };
+  const bones = {}, meshes = [], hair = {};
   figure.traverse((o) => {
     if (o.isBone) bones[o.name] ||= o;
+    // a style is one mesh, or a group of them when it has more than one material (brass, stubble)
+    if (o.isMesh) {
+      const top = o.parent?.name?.startsWith("Hair_") ? o.parent : o.name.startsWith("Hair_") ? o : null;
+      if (top) (hair[top.name.slice(5)] ||= []).push(o);
+    }
     if (o.isMesh) {
       o.userData.part = o.material.name;
       o.frustumCulled = false;          // the skeleton moves the mesh away from its rest bounds
@@ -175,6 +219,8 @@ export function makeDrawnColonist(look) {
   });
   bones.Hand_L.scale.setScalar(HAND_SCALE);
   bones.Hand_R.scale.setScalar(HAND_SCALE);
+  const armRest = { L: bones.UpperArm_L.position.clone(), R: bones.UpperArm_R.position.clone() };
+  let spread = 0;                // how far the arms hang out from a fuller body or wider hips
 
   // Joints to pose, laid out like the classic figure's: each turns about the figure's own axes
   // and carries the joints below it. pose() copies them onto the skeleton.
@@ -232,18 +278,31 @@ export function makeDrawnColonist(look) {
     if (R.lookKey === key) return;
     R.lookKey = key; R.look = look || {};
     const L = R.look;
-    const jacket = L.jacket || "#c9764a", skin = L.skin || "#e0b08a", hair = L.hair || "#5a3a26";
+    const style = L.style === "bald" ? null : L.style in hair ? L.style : "short";
+    const jacket = L.jacket || "#c9764a", skin = L.skin || "#e0b08a", tint = L.hair || "#5a3a26";
+    // stubble (shaved, and the undercut's sides): the hair's colour with the skin showing through
+    const stubble = "#" + new THREE.Color(skin).lerp(new THREE.Color(tint), 0.65).getHexString();
     const colours = {
-      ...FIXED, Skin: skin, Shirt: jacket, Trim: darker(jacket, 0.84), Hair: hair,
-      Brows: darker(hair === "#e8dcc2" ? skin : hair, 0.59), Lips: lipsFor(skin),
+      ...FIXED, Skin: skin, Shirt: jacket, Trim: darker(jacket, 0.84), Hair: tint, Stubble: stubble, Iris: L.iris || "#6a4a30",
+      Brows: darker(tint === "#e8dcc2" ? skin : tint, 0.59), Lips: lipsFor(skin),
       Trousers: TROUSERS[L.trousers] || TROUSERS.work, Boots: L.boots === "riding" ? "#57412f" : "#6b4a32",
     };
     for (const m of meshes) m.material = M.mat(colours[m.userData.part] || "#c9764a");
+    for (const [name, parts] of Object.entries(hair)) for (const m of parts) m.visible = name === style;
     for (const m of meshes) {
       const shapes = m.morphTargetDictionary;
       if (!shapes) continue;
-      for (const k of SLIDERS) if (k in shapes) m.morphTargetInfluences[shapes[k]] = Math.max(-1, Math.min(1, ((L[k] ?? 50) - 50) / 50));
+      for (const k of SLIDERS) if (k in shapes) m.morphTargetInfluences[shapes[k]] = slider(L, k);
+      // the eyebrows' shape: one of their shapes on, or none for the usual soft arch
+      for (const [k, i] of Object.entries(shapes)) if (k.startsWith("brows_")) m.morphTargetInfluences[i] = k === `brows_${L.brows}` ? 1 : 0;
     }
+    // broader shoulders carry the arms out with them; a fuller body or wider hips let them hang wider
+    const shift = slider(L, "shoulders") * src.shoulderShift;
+    for (const [s, i] of [["R", 0], ["L", 1]]) {
+      bones[`UpperArm_${s}`].position.copy(armRest[s]).addScaledVector(src.armShift[s], shift);
+      R.shoulderMounts[i].position.x = P[`UpperArm_${s}`].x + (s === "L" ? shift : -shift);
+    }
+    spread = 0.07 * Math.max(0, slider(L, "build")) + 0.06 * Math.max(0, slider(L, "hips"));
   };
 
   R.setTool = (kind) => {
@@ -275,7 +334,7 @@ export function makeDrawnColonist(look) {
     for (const i of [0, 1]) {
       const side = i ? 1 : -1;
       const breathe = (1 - mv) * Math.sin(t * 1.7 + side) * 0.02;
-      R.shoulders[i].rotation.set(-side * swing * 0.72 + 0.04 * (1 - mv), 0, side * (0.12 + breathe));
+      R.shoulders[i].rotation.set(-side * swing * 0.72 + 0.04 * (1 - mv), 0, side * (0.12 + spread + breathe));
       R.elbows[i].rotation.set(-0.3 - mv * (0.1 - side * Math.sin(ph) * 0.055), 0, 0);
     }
     body.position.y = mv * (Math.abs(Math.sin(ph)) * 0.85 - 0.55);
@@ -338,13 +397,14 @@ function releaseFigure(F) {
   F.root.traverse((o) => { if (o.isMesh) o.geometry.dispose(); });
 }
 
-/** A colonist that shows the drawn figure when it can and the classic one when it can't. */
+/** A colonist that shows the drawn figure when it can and the classic one when it can't.
+ * Height (a slider) scales whichever figure it is; the drawn one does the other body sliders. */
 export function makeColonist(look) {
-  if (typeof window !== "undefined") loadDrawnColonist();
   const root = new THREE.Group();
-  const W = { root, look: look || {}, kind: null, figure: null };
+  const W = { root, look: look || {}, kind: null, figure: null, eyeY: EYE_Y };
   const use = (kind) => {
-    if (W.kind === kind) return;
+    const gender = bodyOf(W.look);
+    if (W.kind === kind && (kind !== "drawn" || W.figure.gender === gender)) return;
     const old = W.figure;
     W.figure = kind === "drawn" ? makeDrawnColonist(W.look) : M.makeHuman(W.look);
     W.kind = kind;
@@ -357,8 +417,14 @@ export function makeColonist(look) {
   };
   W.setLook = (look) => {
     W.look = look || {};
+    if (typeof window !== "undefined") loadDrawnColonist(W.look.gender);
     use(colonistKind(W.look));
     W.figure.setLook(W.look);
+    // on the outer root, so a point the game turns into this figure's own terms (the cleaning
+    // reach) comes out in the figure's unscaled units
+    const tall = heightScale(W.look);
+    root.scale.setScalar(tall);
+    W.eyeY = (W.kind === "drawn" ? W.figure.eyeY : EYE_Y) * tall;
   };
   W.setTool = (kind) => { W.toolKind = kind; W.figure.setTool(kind); };
   W.setInkDetail = (on) => { W.inkDetail = on; W.figure.setInkDetail?.(on); };

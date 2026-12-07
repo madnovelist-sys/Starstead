@@ -1,6 +1,9 @@
 """Build the Starstead colonist from the extracted stylized base body.
 
-    Blender --background base-male.blend --python build_colonist.py -- OUT.blend
+    Blender --background base-male.blend --python build_colonist.py -- OUT.blend [male|female]
+
+Both base bodies build the same way. The numbers below were tuned on the male body; heights
+on any other body go through Z() (body_profile.py), which maps them onto the same landmarks.
 
 First pass (proportions and colour blocking): smooth the body, bring the head to the
 model sheet's size, puff the clothed areas out a little so they read as garments,
@@ -8,6 +11,7 @@ paint skin, shirt, trousers and boots, and add eyes, brows and a first hair mass
 Garments, hairstyles, face sliders and the rig come in later passes.
 """
 import math
+import os
 import sys
 
 import bmesh
@@ -15,6 +19,10 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from body_profile import FOOT_SETS as _FOOT_SETS, MALE_MARKS, Profile, marks as base_marks, which_body  # noqa: E402
+import hair_styles  # noqa: E402
 
 # The game's default look (models3d.js makeHuman): skin, jacket, hair and work trousers.
 COLOURS = {
@@ -24,6 +32,7 @@ COLOURS = {
     "Trousers": "#484f55",
     "Boots": "#6b4a32",
     "Hair": "#5a3a26",
+    "Stubble": "#896349",    # buzzed hair: the skin and hair colours mixed (the game mixes the chosen ones)
     "Brows": "#3c2a1e",
     "Sclera": "#f2ece0",
     "Iris": "#6a4a30",
@@ -37,13 +46,25 @@ COLOURS = {
 HEAD_SCALE = 0.88          # about 6.3 heads tall without hair, as on the model sheet
 CHIN_Z, NECK_Z = 1.475, 1.41
 SHIRT_HEM_Z, BOOT_TOP_Z, COLLAR_Z = 0.93, 0.13, 1.43
+B = Profile("male", MALE_MARKS)    # the body being built; main() sets it
+
+
+def configure(kind, body_marks):
+    """Set the heights above for the body being built."""
+    global B, HEAD_SCALE, CHIN_Z, NECK_Z, SHIRT_HEM_Z, BOOT_TOP_Z, COLLAR_Z
+    B = Profile(kind, body_marks)
+    HEAD_SCALE = B.head_scale
+    CHIN_Z, NECK_Z = B.Z(1.475), B.Z(1.41)
+    SHIRT_HEM_Z, BOOT_TOP_Z, COLLAR_Z = B.Z(0.93), B.Z(0.13), B.Z(1.43)
+
+
 PUFF = {"Shirt": 0.009, "Undershirt": 0.004, "Trousers": 0.006, "Boots": 0.022}
 
 HEAD_SETS = {6, 27, 28, 29, 37, 44, 45, 46, 47, 48, 49}
 HAND_SETS = set(range(272, 287)) | {359}
 SHIRT_SETS = {259, 260, 262, 263}
 LEG_SETS = {256, 257}
-FOOT_SETS = {288} | set(range(316, 323))
+FOOT_SETS = set(_FOOT_SETS)
 PELVIS = 258
 
 
@@ -127,8 +148,8 @@ def straighten_trousers(body, regions):
     for poly, region in zip(me.polygons, regions):
         if region == "Trousers":
             legs[list(poly.vertices)] = True
-    legs &= co[:, 2] < 0.82
-    bins = np.arange(0.10, 0.84, 0.02)
+    legs &= co[:, 2] < B.Z(0.82)
+    bins = np.arange(B.Z(0.10), B.Z(0.84), 0.02)
     for side in (-1, 1):
         idx = np.where(legs & (np.sign(co[:, 0]) == side))[0]
         cx, cy, zs = [], [], []
@@ -143,24 +164,25 @@ def straighten_trousers(body, regions):
         d = co[idx, :2] - centre
         r = np.linalg.norm(d, axis=1)
         # straight from knee to hem, widening into the thigh; a soft maximum, not a hard edge
-        target = np.where(z < 0.50, 0.060, 0.060 + (z - 0.50) * 0.085)
+        knee = B.Z(0.50)
+        target = np.where(z < knee, B.trouser_r, B.trouser_r + (z - knee) * 0.085)
         k = 0.012
         new_r = k * np.log(np.exp(r / k) + np.exp(target / k))
         # fade the effect out at the top of the thigh
-        w = 1 - smoothstep(z, 0.70, 0.82)
+        w = 1 - smoothstep(z, B.Z(0.70), B.Z(0.82))
         new_r = r + (new_r - r) * w
         co[idx, :2] = centre + d * (new_r / np.maximum(r, 1e-6))[:, None]
     me.vertices.foreach_set("co", co.ravel())
     me.update()
 
 
-def slim_torso(body, amount=0.95):
+def slim_torso(body, amount):
     """The base body is heroic; the reference is a slim young man. Narrow the chest and shoulders."""
     me = body.data
     co = np.zeros(len(me.vertices) * 3)
     me.vertices.foreach_get("co", co)
     co = co.reshape(-1, 3)
-    w = smoothstep(co[:, 2], 0.85, 1.05) * (1 - smoothstep(co[:, 2], 1.40, 1.47))
+    w = smoothstep(co[:, 2], B.Z(0.85), B.Z(1.05)) * (1 - smoothstep(co[:, 2], B.Z(1.40), B.Z(1.47)))
     co[:, 0] *= 1 + (amount - 1) * w
     me.vertices.foreach_set("co", co.ravel())
     me.update()
@@ -317,7 +339,7 @@ def scale_head(body):
         eye.matrix_world = Matrix.Translation(Vector(new)) @ Matrix.Scale(HEAD_SCALE, 4) @ world.to_3x3().normalized().to_4x4()
 
 
-def shrink_ears(body, amount=0.85):
+def shrink_ears(body, amount):
     me = body.data
     sets = np.zeros(len(me.polygons), dtype=np.int32)
     me.attributes[".sculpt_face_set"].data.foreach_get("value", sets)
@@ -391,153 +413,55 @@ def head_bvh(body):
     return BVHTree.FromObject(body, deps)
 
 
+MALE_EYE_X = 0.0407 * 0.88     # where his eyes sit across, once the head is scaled
+
+
+# The eyebrow shapes on the Me page (content.py APPEARANCE_OPTIONS "brows"). For t from the
+# inner end (0) to the tail (1): the height above the eye and the width, in metres.
+def _soft(t):
+    return 0.040 + 0.008 * math.sin(math.pi * min(1.0, t * 1.25)) - 0.006 * t
+
+
+BROW_SHAPES = {
+    # a gentle arch, highest a third of the way out, dropping at the tail
+    "soft": lambda t: (_soft(t), 0.0105 * (1 - 0.55 * t) + 0.002),
+    # nearly level, and a little heavier
+    "straight": lambda t: (0.0405 + 0.0025 * math.sin(math.pi * t) - 0.003 * t, 0.0112 * (1 - 0.4 * t) + 0.002),
+    # a high, rounded arch, highest past the middle
+    "arched": lambda t: (0.038 + 0.015 * math.sin(math.pi * t / 1.2) - 0.010 * t, 0.0095 * (1 - 0.6 * t) + 0.0018),
+    # rising straight to a corner, then falling straight to the tail
+    "angled": lambda t: (0.038 + (0.012 * t / 0.62 if t < 0.62 else 0.012 - 0.014 * (t - 0.62) / 0.38),
+                         0.0105 * (1 - 0.5 * t) + 0.002),
+    # thick and full most of the way along
+    "bushy": lambda t: (_soft(t) - 0.0006, 0.0145 * (1 - 0.3 * t) + 0.003),
+    # thin, with the soft arch
+    "fine": lambda t: (_soft(t) + 0.0004, 0.0058 * (1 - 0.5 * t) + 0.0014),
+}
+
+
 def add_brows(body, tree, eye_z):
-    for side in (-1, 1):
-        pts, widths = [], []
-        for i in range(14):
-            t = i / 13
-            x = side * (0.012 + 0.058 * t)
-            # a gentle arch, highest two-thirds of the way out, dropping at the tail
-            z = eye_z + 0.040 + 0.008 * math.sin(math.pi * min(1.0, t * 1.25)) - 0.006 * t
-            pts.append((x, z))
-            widths.append(0.0105 * (1 - 0.55 * t) + 0.002)
-        surface_strip(f"Brow.{'L' if side > 0 else 'R'}", tree, pts, widths, 0.0012, "Brows")
+    """The eyebrows, in every shape: "Brow.L" and "Brow.R" in the usual (soft) one, and each of
+    the others as "BrowShape <shape>.L" and ".R", built the same way, point for point, so the
+    rig script can make them shape keys of the first."""
+    eye_x = abs(body.children[0].matrix_world.translation.x)
+    dx = 0.0 if B.kind == "male" else eye_x - MALE_EYE_X
+    for shape, line in BROW_SHAPES.items():
+        for side in (-1, 1):
+            pts, widths = [], []
+            for i in range(14):
+                t = i / 13
+                rise, width = line(t)
+                pts.append((side * (0.012 + dx + 0.058 * t), eye_z + rise))
+                widths.append(width * B.brow)
+            name = "Brow" if shape == "soft" else f"BrowShape {shape}"
+            obj = surface_strip(f"{name}.{'L' if side > 0 else 'R'}", tree, pts, widths, 0.0012, "Brows")
+            obj.hide_render = obj.hide_viewport = shape != "soft"      # only the usual brows show in renders
 
 
 def add_mouth(tree, mouth_z):
     pts = [(x, mouth_z - 0.003 * (1 - (x / 0.022) ** 2)) for x in np.linspace(-0.022, 0.022, 11)]
     widths = [0.0022 + 0.0016 * (1 - abs(x) / 0.022) for x, _ in pts]
     surface_strip("Mouth", tree, pts, widths, 0.0006, "Lips", thickness=0.0006)
-
-
-def hair_shell(body, eye_z):
-    """Short hair over the scalp: a hairline that arches over the forehead, dips to the
-    sideburns, clears the ears and tapers at the nape; thin at the sides, fuller on top."""
-    bm = bmesh.new()
-    bm.from_mesh(body.data)
-    sets_layer = bm.faces.layers.int.get(".sculpt_face_set")
-    head_centre = Vector((0, -0.005, eye_z + 0.03))
-    keep = set()
-    for f in bm.faces:
-        if f[sets_layer] not in (44, 37, 27, 28, 46):
-            continue
-        c = f.calc_center_median()
-        d = c - head_centre
-        azim = math.atan2(d.x, -d.y)          # 0 at the face, +-pi at the back
-        front = math.cos(azim)
-        side = abs(math.sin(azim))
-        if front > 0.35:
-            # forehead: an arch, highest in the middle, a touch lower at the temples
-            line = eye_z + 0.096 - 0.024 * (abs(d.x) / 0.07) ** 2
-        elif front > -0.2:
-            # temples and sideburns in front of the ear, short hair above it
-            line = eye_z - 0.012 if d.y < -0.035 else eye_z + 0.012
-        else:
-            # behind the ears down to the nape
-            line = eye_z - 0.075
-        ear_zone = abs(d.x) > 0.055 and -0.04 < d.y < 0.05 and c.z < eye_z + 0.012
-        if c.z > line and not ear_zone:
-            keep.add(f)
-    bmesh.ops.delete(bm, geom=[f for f in bm.faces if f not in keep], context="FACES")
-    bm.normal_update()
-    # how many rings in from the hairline each vertex is, so the hair thins to nothing at the edge
-    rings = {v: 0 for v in bm.verts if any(e.is_boundary for e in v.link_edges)}
-    frontier = list(rings)
-    while frontier:
-        nxt = []
-        for v in frontier:
-            for e in v.link_edges:
-                o = e.other_vert(v)
-                if o not in rings:
-                    rings[o] = rings[v] + 1
-                    nxt.append(o)
-        frontier = nxt
-    top = max(v.co.z for v in bm.verts)
-    moves = []
-    for v in bm.verts:
-        up = max(0.0, v.normal.z)
-        height = max(0.0, (v.co.z - (eye_z + 0.02)) / (top - eye_z - 0.02))
-        vol = 0.003 + 0.012 * up ** 1.2 * height + 0.004 * height
-        taper = min(1.0, rings.get(v, 6) / 4) ** 0.7
-        moves.append((v, v.normal * (vol * taper + 0.0004)))
-    for v, m in moves:
-        v.co += m
-    bmesh.ops.solidify(bm, geom=bm.faces[:], thickness=-0.0025)
-    me = bpy.data.meshes.new("Hair")
-    bm.to_mesh(me)
-    bm.free()
-    me.materials.append(material("Hair"))
-    for poly in me.polygons:
-        poly.use_smooth = True
-    obj = bpy.data.objects.new("Hair", me)
-    bpy.context.scene.collection.objects.link(obj)
-    sub = obj.modifiers.new("Smooth", "SUBSURF")
-    sub.levels = sub.render_levels = 1
-    return obj, top
-
-
-def hair_lock(name, tree, centre, start_elev, end_elev, lane, drift, lift, width, flat=0.5, segments=24, sides=12):
-    """One clump of hair: a flattened, tapered tube that runs in its own lane (x = lane,
-    drifting sideways by `drift`) from the hairline up and back over the crown, lifted
-    off the skull by lift(t)."""
-    path = []
-    for i in range(segments + 1):
-        t = i / segments
-        elev = math.radians(start_elev + (end_elev - start_elev) * t)
-        d = Vector((0.0, -math.cos(elev), math.sin(elev)))
-        x = lane + drift * t
-        origin = centre + Vector((x, 0, 0)) + d * 0.4
-        hit = tree.ray_cast(origin, -d)
-        if hit[0] is None:
-            continue
-        path.append((hit[0] + hit[1] * lift(t), hit[1], t))
-    verts, faces = [], []
-    for i, (p, n, t) in enumerate(path):
-        a = path[max(i - 1, 0)][0]
-        b = path[min(i + 1, len(path) - 1)][0]
-        along = (b - a).normalized()
-        across = n.cross(along).normalized()
-        up = along.cross(across).normalized()
-        w = width * (math.sin(math.pi * (0.12 + 0.88 * t)) ** 0.6) + 0.001
-        h = w * flat
-        for k in range(sides):
-            ang = 2 * math.pi * k / sides
-            verts.append(p + across * math.cos(ang) * w / 2 + up * math.sin(ang) * h / 2)
-    rings = len(path)
-    for i in range(rings - 1):
-        for k in range(sides):
-            a, b = i * sides + k, i * sides + (k + 1) % sides
-            faces.append((a, b, b + sides, a + sides))
-    faces.append(tuple(range(sides))[::-1])
-    faces.append(tuple((rings - 1) * sides + k for k in range(sides)))
-    me = bpy.data.meshes.new(name)
-    me.from_pydata([tuple(v) for v in verts], [], faces)
-    me.materials.append(material("Hair"))
-    for poly in me.polygons:
-        poly.use_smooth = True
-    obj = bpy.data.objects.new(name, me)
-    bpy.context.scene.collection.objects.link(obj)
-    sub = obj.modifiers.new("Smooth", "SUBSURF")
-    sub.levels = sub.render_levels = 1
-    return obj
-
-
-def add_hair(body, tree, eye_z):
-    """The reference cut: short sides and back, and a quiff swept up and over to one side."""
-    shell, top = hair_shell(body, eye_z)
-    centre = Vector((0, 0.0, eye_z + 0.025))
-    # (azimuth at the hairline, sweep across the crown, width, how high the quiff lifts)
-    # (lane, sideways drift, width, rise, where it starts): five lanes across the head,
-    # all swept the same way, fullest at the front
-    locks = ((-0.056, 0.016, 0.050, 0.010, 60), (-0.030, 0.020, 0.056, 0.016, 54), (-0.002, 0.022, 0.058, 0.019, 52),
-             (0.026, 0.020, 0.056, 0.016, 54), (0.052, 0.014, 0.048, 0.010, 60))
-    for i, (az, sweep, width, rise, start) in enumerate(locks):
-        # rooted in the short hair at the hairline, lifting up off the forehead into the
-        # quiff within the first third, then lying back over the crown
-        def lift(t, rise=rise):
-            up = min(1.0, t / 0.3) ** 0.6
-            return 0.006 + 0.010 * min(1.0, t * 2) + rise * up * (1 - 0.65 * max(0.0, (t - 0.3) / 0.7))
-        hair_lock(f"Hair lock {i + 1}", tree, centre, start, 116, az, sweep, lift, width, flat=0.6)
 
 
 # ------------------------------------------------------------------ garments
@@ -606,6 +530,41 @@ def tidy_garment(obj, passes, hems, iron=0, repuff=0.0):
         co += normals.reshape(-1, 3) * repuff * movable[:, None]
         me.vertices.foreach_set("co", co.ravel())
         me.update()
+
+
+def shape_bust(shirt):
+    """A feminine chest under the shirt-jacket. The base body is nearly flat in front, and the
+    shirt's ironing would flatten it further, so the shape goes onto the ironed shirt: gently
+    rounded, full around the apex (not a point), easing up to the collarbone and rounding off
+    below where the cloth drapes, with the cloth bridging across the front between them as a
+    shirt does."""
+    if not B.bust:
+        return
+    bx, bz, depth = B.bust
+    me = shirt.data
+    n = len(me.vertices)
+    co = np.zeros(n * 3)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    nor = np.zeros(n * 3)
+    me.vertices.foreach_get("normal", nor)
+    nor = nor.reshape(-1, 3)
+    ax = np.abs(co[:, 0])
+    # a rounded bump, `reach` from its middle to where it meets the chest: broad and round at
+    # the front (a bell curve, or a slope either side, comes to a point) and easing in at its edge
+    bump = lambda d, reach, ease=2.0: np.clip(1 - (d / reach) ** 2, 0, 1) ** ease
+    # across: level-ish between the two, rounding away beyond each
+    across = np.where(ax < bx, 1 - 0.22 * (1 - ax / bx) ** 2, bump(ax - bx, 0.07))
+    # up and down: a full curve easing up into the collarbone above (so the chest above isn't a
+    # straight slope), and a rounder, shorter fall below
+    dz = co[:, 2] - bz
+    updown = np.where(dz > 0, bump(dz, 0.16), bump(dz, 0.07, 1.3))
+    front = smoothstep(-nor[:, 1], 0.15, 0.6)
+    amount = depth * across * updown * front
+    co[:, 1] -= amount
+    co[:, 0] += np.sign(co[:, 0]) * 0.18 * amount * smoothstep(ax, 0.5 * bx, bx)
+    me.vertices.foreach_set("co", co.ravel())
+    me.update()
 
 
 def boundary_loop_indices(obj):
@@ -777,7 +736,7 @@ def dress_shirt(shirt, body_tree):
     for i, loop in enumerate(cuffs):
         centre = sum(loop, Vector()) / len(loop)
         # up the arm, toward the shoulder
-        toward = (Vector((math.copysign(0.18, centre.x), 0, 1.40)) - centre).normalized()
+        toward = (Vector((math.copysign(0.18 * B.shoulder, centre.x), 0, B.Z(1.40))) - centre).normalized()
         band_from_loop(f"Cuff {'LR'[i]}", loop, ("arm", 0.032, toward), 0.0035, "Trim")
     neck_z = sum(p.z for p in neck) / len(neck)
     hem_z = min(sum(p.z for p in l) / len(l) for l in loops)
@@ -786,10 +745,10 @@ def dress_shirt(shirt, body_tree):
         z = neck_z - 0.03 - k * (neck_z - hem_z - 0.07) / 5
         stud(f"Button {k + 1}", tree, 0.0, z, 0.0045, "Brass", lift=0.003)
     for side in (-1, 1):
-        x0, x1 = side * 0.032, side * 0.098
-        surface_patch(f"Pocket {'L' if side > 0 else 'R'}", tree, min(x0, x1), max(x0, x1), 1.215, 1.285, 0.003, "Shirt", n=8, round_bottom=0.006)
-        surface_patch(f"Pocket flap {'L' if side > 0 else 'R'}", tree, min(x0, x1) - 0.003, max(x0, x1) + 0.003, 1.262, 1.292, 0.0055, "Trim", n=8)
-        stud(f"Pocket button {'L' if side > 0 else 'R'}", tree, side * 0.065, 1.27, 0.0035, "Brass", lift=0.007)
+        x0, x1 = side * 0.032 * B.chest, side * 0.098 * B.chest
+        surface_patch(f"Pocket {'L' if side > 0 else 'R'}", tree, min(x0, x1), max(x0, x1), B.Z(1.215), B.Z(1.285), 0.003, "Shirt", n=8, round_bottom=0.006)
+        surface_patch(f"Pocket flap {'L' if side > 0 else 'R'}", tree, min(x0, x1) - 0.003, max(x0, x1) + 0.003, B.Z(1.262), B.Z(1.292), 0.0055, "Trim", n=8)
+        stud(f"Pocket button {'L' if side > 0 else 'R'}", tree, side * 0.065 * B.chest, B.Z(1.27), 0.0035, "Brass", lift=0.007)
     # the cream undershirt showing in the collar's front opening
     surface_patch("Undershirt", body_tree, -0.016, 0.016, neck_z - 0.02, neck_z + 0.014, 0.004, "Undershirt", n=6)
 
@@ -801,13 +760,13 @@ def boot(side, ankle, toe_y, heel_y):
     mb.render_resolution = 0.006
     mb.threshold = 0.6
     cx, cy = ankle.x, ankle.y
-    length = heel_y - toe_y
+    kb = B.boot
     parts = (
         # (centre y, centre z, radius, size x, size y, size z)
-        (cy + 0.004, 0.115, 0.050, 1.0, 1.05, 1.5),       # ankle shaft
-        (heel_y - 0.035, 0.048, 0.048, 1.0, 1.0, 0.9),     # heel
-        (cy - 0.045, 0.050, 0.052, 1.0, 1.25, 0.85),       # instep
-        (toe_y + 0.060, 0.040, 0.050, 1.05, 1.25, 0.70),   # toe box
+        (cy + 0.004 * kb, 0.115 * kb, 0.050 * kb, 1.0, 1.05, 1.5),       # ankle shaft
+        (heel_y - 0.035 * kb, 0.048 * kb, 0.048 * kb, 1.0, 1.0, 0.9),     # heel
+        (cy - 0.045 * kb, 0.050 * kb, 0.052 * kb, 1.0, 1.25, 0.85),       # instep
+        (toe_y + 0.060 * kb, 0.040 * kb, 0.050 * kb, 1.05, 1.25, 0.70),   # toe box
     )
     for y, z, r, sx, sy, sz in parts:
         el = mb.elements.new(type="ELLIPSOID")
@@ -858,7 +817,7 @@ def boot(side, ankle, toe_y, heel_y):
     deps = bpy.context.evaluated_depsgraph_get()
     tree = BVHTree.FromObject(obj, deps)
     for k in range(4):
-        y = cy - 0.020 - k * 0.019
+        y = cy - (0.020 + k * 0.019) * B.boot
         hit = tree.ray_cast(Vector((cx, y, 0.4)), Vector((0, 0, -1)))
         if hit[0] is None:
             continue
@@ -866,7 +825,7 @@ def boot(side, ankle, toe_y, heel_y):
         lace = bpy.context.active_object
         lace.name = f"Lace {side} {k + 1}"
         lace.rotation_euler = (0, math.pi / 2, (0.25 if k % 2 else -0.25))
-        lace.scale = (0.0018, 0.0018, 0.030)
+        lace.scale = (0.0018, 0.0018, 0.030 * B.boot)
         lace.data.materials.append(material("Laces"))
     return obj
 
@@ -891,28 +850,46 @@ def foot_landmarks(body):
     marks = {}
     for side in (-1, 1):
         f = co[foot[np.sign(co[foot, 0]) == side]]
-        ankle = f[f[:, 2] > 0.09].mean(axis=0)
+        ankle = f[f[:, 2] > B.Z(0.09)].mean(axis=0)
         marks["L" if side > 0 else "R"] = (Vector(ankle), f[:, 1].min(), f[:, 1].max())
     return marks
 
 
-def main(out):
+def mouth_height(body):
+    """Where the mouth line goes on the base body: 1.535 on his; on another body, as far up the
+    lower-lip region (face set 48) as his is."""
+    if B.kind == "male":
+        return 1.535
+    me = body.data
+    sets = np.zeros(len(me.polygons), dtype=np.int32)
+    me.attributes[".sculpt_face_set"].data.foreach_get("value", sets)
+    z = np.array([p.center.z for p in me.polygons])[sets == 48]
+    return float(z.min() + 0.684 * (z.max() - z.min()))
+
+
+STYLES_ONLY = None      # a list of hairstyle names to build just those (for quick review)
+
+
+def main(out, kind=None):
     body = bpy.data.objects["Body"]
+    kind = kind or which_body(body)
+    configure(kind, base_marks(body))
+    print("BODY", kind, B.marks)
+    mouth_z = mouth_height(body)
     for poly in body.data.polygons:
         poly.use_smooth = True
     feet = foot_landmarks(body)
     relax_hands(body)
     scale_head(body)
-    shrink_ears(body)
-    slim_torso(body)
+    shrink_ears(body, B.ears)
+    slim_torso(body, B.slim)
     paint_and_puff(body)
     paint_eyes(body)
     tree = head_bvh(body)
     bpy.context.view_layer.update()
     eye_z = body.children[0].matrix_world.translation.z
     add_brows(body, tree, eye_z)
-    add_mouth(tree, CHIN_Z + (1.535 - CHIN_Z) * HEAD_SCALE)
-    add_hair(body, tree, eye_z)
+    add_mouth(tree, CHIN_Z + (mouth_z - CHIN_Z) * HEAD_SCALE)
     # garments: the clothed parts of the body become their own pieces, and the boots are rebuilt
     shirt = split_by_material(body, ["Shirt", "Undershirt"], "Shirt")
     trousers = split_by_material(body, ["Trousers"], "Trousers")
@@ -920,14 +897,25 @@ def main(out):
     bpy.data.objects.remove(bpy.data.objects["Old feet"])
     tidy_garment(shirt, 60, {"bottom", "top", "sides"}, iron=25, repuff=0.004)
     tidy_garment(trousers, 20, {"bottom", "top"})
+    shape_bust(shirt)
     for garment in (shirt, trousers):
         thicken(garment)
     dress_shirt(shirt, tree)
     make_boots(feet)
+    # the hairstyles, laid on the finished figure so long hair rests on the shirt and collar
+    deps = bpy.context.evaluated_depsgraph_get()
+    clothes = [BVHTree.FromObject(bpy.data.objects[n], deps) for n in ("Shirt", "Collar", "Trousers")]
+    hair_styles.build_all(body, shirt, head_bvh(body), clothes, eye_z, sys.modules[__name__], only=STYLES_ONLY)
+    # the rig script reads these to place the joints on this body
+    bpy.context.scene["colonist_body"] = kind
+    bpy.context.scene["colonist_marks"] = list(B.marks)
     bpy.ops.wm.save_as_mainfile(filepath=out, compress=True)
     print("BUILT", out)
 
 
 if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1:]
-    main(argv[0])
+    if "--styles" in argv:
+        STYLES_ONLY = argv[argv.index("--styles") + 1].split(",")
+        argv = argv[:argv.index("--styles")]
+    main(argv[0], argv[1] if len(argv) > 1 else None)

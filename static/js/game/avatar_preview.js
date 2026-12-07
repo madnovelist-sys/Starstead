@@ -2,7 +2,7 @@
 // the valley, drawn by the same ink-and-cel pass, standing on cream paper like a model sheet.
 import * as THREE from "../vendor/three.min.js";
 import { InkPass } from "./ink.js";
-import { makeColonist, onDrawnColonistReady } from "./drawn_colonist.js";
+import { EYE_Y, makeColonist, onDrawnColonistReady } from "./drawn_colonist.js";
 
 const PAPER = "#efe6d2";
 
@@ -47,14 +47,17 @@ class Stage {
     this.scene.add(this.human.root);
   }
 
-  /** frame: [centre height, height of view in world units] */
+  /** frame: [centre height, height of view in world units, follow the head?]. A frame that
+   * follows the head moves with the figure's eyes, so a short or tall colonist's face (and a
+   * woman's, a little lower than a man's) stays in the picture. */
   render(look, angle, frame) {
     const H = this.human;
     H.setLook(look || {});
     H.setTool?.("hand");
     H.root.rotation.y = angle;
     H.animate({ moving: false, phase: 0, time: 0 });
-    const [cy, span] = frame, aspect = this.w / this.h;
+    const [at, span, head] = frame, aspect = this.w / this.h;
+    const cy = head ? at + (H.eyeY ?? EYE_Y) - EYE_Y : at;
     const cam = this.camera;
     cam.top = span / 2; cam.bottom = -span / 2; cam.left = -span / 2 * aspect; cam.right = span / 2 * aspect;
     // a little above eye level, the way the valley sees you
@@ -77,7 +80,7 @@ export class AvatarPreview {
   }
 
   draw(look, angle, closeup) {
-    this.stage.render(look, angle * Math.PI / 180, closeup ? [64.5, 24] : [37, 92]);
+    this.stage.render(look, angle * Math.PI / 180, closeup ? [64.5, 24, true] : [37, 92]);
   }
 }
 
@@ -94,7 +97,7 @@ export function paintPortrait(canvas, look) {
   if (!img) {
     try { PORTRAITS ||= new Stage(192, 192); }
     catch { return false; }
-    PORTRAITS.render(look, -0.38, [61, 26]);
+    PORTRAITS.render(look, -0.38, [61, 26, true]);
     img = document.createElement("canvas");
     img.width = img.height = 192;
     img.getContext("2d").drawImage(PORTRAITS.canvas, 0, 0, 192, 192);
