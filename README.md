@@ -1,4 +1,6 @@
-# Starstead 1.0 (alpha 16) · Hand-drawn
+# Starstead 1.0 (alpha 17) · Hand-drawn
+
+**New in alpha 17 (her, hairstyles, body shapes and faces).** The modelled colonist now comes as a woman too: choose Female on the Me page and she has her own body, a little shorter, with her own shoulders, waist and hips, in the same shirt-jacket, trousers and boots. All twelve hairstyles are modelled for both of them, drawn as big inked locks of hair that lie close to the head at the sides, with even, soft-edged fringes: short, long, curly, bun, cropped, braid, side part, tied back, coils, wavy, undercut and shaved, and there's bald too. The braid and the ponytail are held by brass bands, her side part and wavy cut have a brass clip, and buzzed hair is a stubble shade mixed from your own hair and skin colours. Faces have more choices: six eye colours (brown, dark brown, hazel, green, blue and grey), six eyebrow shapes (soft arch, straight, high arch, angled, bushy and fine) and a Nose width slider. The Me page has a new Body group with four sliders: Height, Build, Shoulders and Hips. Everyone starts in the middle (and with brown eyes and the soft arch), so nobody's colonist changes until they choose something new. Only a hat, a scarf or the work vest still bring back the older figure (which follows Height but not the other three) until those are modelled too. Alpha 16 saves load as they are, with everyone's look kept.
 
 **New in alpha 16 (the colonist, modelled).** The colonist has been rebuilt as a properly modelled figure, shaped in Blender from a real body instead of being put together from simple blocks in code. The new figure wears a shirt-jacket with a band collar, brass buttons and flapped chest pockets, straight work trousers and chunky lace-up boots, with a swept quiff of short hair. Hands rest in a loose curl, feet stay flat when crouching or striding, and all six face sliders on the Me page shape the face. It's drawn in the same ink and flat paint as the rest of the valley, in the game, on the Me page and in the little portraits. For now the new figure is used for male colonists with short hair and no hat, scarf or work vest. Every other look keeps the alpha 14 figure until its own version is made. Nothing about play changes, and alpha 15 saves load as they are, with everyone's look kept.
 
@@ -146,11 +148,13 @@ static/
   js/game/view3d.js       the 3D diorama: iso camera and rotation, sun/moon and shadows, tilt-shift,
                           landscape fade, picking, grime decals, fading what's in front of you
   js/game/models3d.js     sculpted miniatures: people, sailbacks, cottage, pump, panels, salvage, trees
-  js/game/drawn_colonist.js  the colonist modelled in Blender: loads art/colonist/colonist.glb, poses it,
-                          and falls back to the classic figure (makeHuman) for looks it can't show yet
+  js/game/drawn_colonist.js  the colonist modelled in Blender: loads his or her model, colours, shapes
+                          and poses it, and falls back to the classic figure (makeHuman) for looks it
+                          can't show yet (a hat, a scarf, the work vest)
   js/vendor/three.min.js  three.js r187 (MIT, see three-LICENSE.txt), bundled so it works offline
   js/vendor/loaders, utils  three.js r187's glTF loader and its helpers, imports pointed at three.min.js
-  art/colonist/colonist.glb  the exported colonist (built by art/colonist/scripts in Blender)
+  art/colonist/colonist.glb, colonist-female.glb  the exported colonists, each with all twelve
+                          hairstyles (built by art/colonist/scripts in Blender)
   js/game/draw.js         procedural illustration for the 2D scenes: people, sailbacks, props, icons
   js/game/grime.js        scrubbable grime surfaces (hi-res masks synced as coarse cells)
   js/game/creature.js     the creature mind: drives, comfort distance, memories, commands

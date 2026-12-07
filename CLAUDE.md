@@ -29,7 +29,7 @@ For screenshots, headless Chrome through Playwright works, with `--use-angle=swi
 
 ## Versions
 
-- The version string is `VERSION` in `starstead/__init__.py` (currently `1.0-alpha.16`). Bump it for each release Pete will play, and add a short "New in alpha N" paragraph at the top of `README.md`, written for the family, not for developers.
+- The version string is `VERSION` in `starstead/__init__.py` (currently `1.0-alpha.17`). Bump it for each release Pete will play, and add a short "New in alpha N" paragraph at the top of `README.md`, written for the family, not for developers.
 - Releases used to be copied into numbered `Starstead-1.0-alpha.N` folders. Now git is the history: commit on a branch, push, and merge to `main` when Pete is happy with it.
 - Keep `Start Starstead.command` executable.
 
@@ -51,9 +51,12 @@ How the look is made (`static/js/game/ink.js`):
 - A mesh gets ink only if it's inkable. Set `userData.noInk = true` to skip one. `depthScale` adjusts line thresholds for views at a different scale, such as the avatar preview.
 - `drawn.js` has the billboard grass tufts and the painted ground wash.
 
-The colonist (alpha 16, modelled in Blender):
-- The new colonist is modelled in Blender. `art/colonist/scripts/build_colonist.py` builds him from Blender Studio's CC0 stylized base body, `rig_export.py` adds the skeleton and exports `static/art/colonist/colonist.glb` in game units (41 per metre, eyes where the classic figure's are), and `lookdev.py` renders review sheets. The `.blend` working files live outside the repo.
-- `drawn_colonist.js` loads that model, clones it per person, colours it from the look and poses it with the same moves as `makeHuman`, joint for joint (it lowers the modelled arms to hang straight first). `makeColonist()` is what `view3d.js` and `avatar_preview.js` call: it shows the classic figure until the model loads, and for looks the new one can't show yet (female, hairstyles other than short, hat or scarf, work vest). `?colonist=classic` or `?colonist=drawn` in the address overrides that.
+The colonist (alphas 16 and 17, modelled in Blender):
+- The colonist is modelled in Blender from Blender Studio's CC0 stylized base bodies, male and female. `art/colonist/scripts/build_colonist.py` builds either body (`body_profile.py` holds what differs between them), `hair_styles.py` models the twelve hairstyles on it (bald is the thirteenth choice: no hair at all), and `rig_export.py` adds the skeleton and the face and body shape keys, then exports `static/art/colonist/colonist.glb` and `colonist-female.glb` in game units (41 per metre for him, eyes where the classic figure's are). `lookdev.py` and `hair_sheet.py` render review sheets. The `.blend` working files are in `art/colonist/work/`, which git ignores.
+- Hairstyles follow Pete's reference sheets: strand locks with pointed tips laid over a thin cap, long hair as a sheet with locks over it, curls as clusters. Each style is a node `Hair_<style>`; a style with brass (bands, clips) or stubble is a group of meshes under that node, and stubble is coloured from the player's skin and hair. Hair closer than about 3.5 mm to the scalp flickers in play. Pete found the hair too wide around the ears, so at the sides of the head it lies closer and flatter (`Head.hug`, `SIDE_HUG`) and long hair falls just outside the ears (`EAR_ROOM`); fringes end in one even line, not a row of points.
+- Body sliders: Height scales the whole figure; Build, Shoulders and Hips are shape keys, and Shoulders also moves the upper-arm joints.
+- Face: the face sliders (Nose width among them) are shape keys made in `rig_export.py`. The build makes every eyebrow shape as its own pair of strips (`BROW_SHAPES`); the export turns each into a `brows_<shape>` shape key on the brows (soft is the brows as modelled), and the game turns on the chosen one. Eye colour paints the Iris material.
+- `drawn_colonist.js` loads the model for the look's gender, clones it per person, colours it from the look and poses it with the same moves as `makeHuman`, joint for joint (it lowers the modelled arms to hang straight first). `makeColonist()` is what `view3d.js` and `avatar_preview.js` call: it shows the classic figure until the model loads, and for looks the new one can't show yet (hat or scarf, work vest; see `drawnFits`). `?colonist=classic` or `?colonist=drawn` in the address overrides that.
 
 The classic colonist (alpha 14):
 - One 3D figure (`makeHuman` in `models3d.js`) is used in the game (`COLONIST_3D = true` in `view3d.js`), on the Me page and in portraits (`avatar_preview.js`).
@@ -64,4 +67,4 @@ The classic colonist (alpha 14):
 
 ## History
 
-The project is a rebuild of Pete's earlier MVP. It went through alphas 1–5 (Claude), 8–12 (Codex: farming, cooking, workshop, companion care, illustrated cards) and 13–16 (Claude: the hand-drawn pass, the redrawn colonist, smoother movement for other players and creatures, and the colonist modelled in Blender). Feature specs and plans are in `docs/superpowers/`. The README's "Not yet" list and the design doc's later phases say what's still to come.
+The project is a rebuild of Pete's earlier MVP. It went through alphas 1–5 (Claude), 8–12 (Codex: farming, cooking, workshop, companion care, illustrated cards) and 13–17 (Claude: the hand-drawn pass, the redrawn colonist, smoother movement for other players and creatures, and the colonist modelled in Blender, then given a female body, twelve hairstyles and bald, body sliders, eye colours, eyebrow shapes and nose width). Feature specs and plans are in `docs/superpowers/`. The README's "Not yet" list and the design doc's later phases say what's still to come.
