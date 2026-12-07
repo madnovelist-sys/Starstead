@@ -12,6 +12,9 @@ const GLB = {
 };
 const STYLES = ["short", "long", "curly", "bun", "cropped", "braid", "side-part", "tied-back", "coils", "wavy", "undercut", "shaved"];
 const BROWS = ["straight", "arched", "angled", "bushy", "fine"];      // the usual soft arch is the brows as modelled
+// a look the drawn figure can't show (a cosmetic it hasn't got), so it keeps the classic figure:
+// the walking tests check both rigs
+const CLASSIC_LOOK = { cosmetic: "something-new" };
 
 async function loadModel(gender = "male") {
   const data = readFileSync(GLB[gender]);
@@ -26,13 +29,19 @@ function standing(P) {
   return new Box3().setFromObject(P.root, true);
 }
 
-test("only a hat, a scarf or the work vest keeps the classic figure now", () => {
+test("the drawn figure wears every outfit the Me page offers, if its model has the pieces", () => {
   assert.equal(drawnFits({}), true);
   assert.equal(drawnFits({ gender: "male", style: "short", top: "overshirt", trousers: "trail" }), true);
   assert.equal(drawnFits({ gender: "female" }), true);
   for (const style of STYLES) assert.equal(drawnFits({ style }), true, style);
-  assert.equal(drawnFits({ cosmetic: "hat" }), false);
-  assert.equal(drawnFits({ top: "work-vest" }), false);
+  const full = { pieces: new Set(["Vest", "Hat", "Scarf"]) }, older = { pieces: new Set() };
+  for (const look of [{ cosmetic: "hat" }, { cosmetic: "scarf" }, { cosmetic: "glowmoth" }, { top: "work-vest", cosmetic: "hat" }]) {
+    assert.equal(drawnFits(look, full), true, JSON.stringify(look));
+  }
+  assert.equal(drawnFits({ cosmetic: "hat" }, older), false, "a model without the hat keeps the classic figure for it");
+  assert.equal(drawnFits({ top: "work-vest" }, older), false);
+  assert.equal(drawnFits({ cosmetic: "glowmoth" }, older), true, "the glowmoth flies alongside any figure");
+  assert.equal(drawnFits({ cosmetic: "something-new" }, full), false);
   assert.equal(colonistKind({}, false, null), "classic", "nothing changes before the model loads");
   assert.equal(colonistKind({}, true, null), "drawn");
   assert.equal(colonistKind({}, true, "classic"), "classic", "?colonist=classic keeps everyone classic");
@@ -50,6 +59,7 @@ for (const gender of ["male", "female"]) {
     }
     for (const bone of ["Hips", "Spine", "Chest", "Neck", "Head"]) assert.ok(names.has(bone), bone);
     for (const style of STYLES) assert.ok(names.has(`Hair_${style}`), `Hair_${style}`);
+    for (const piece of ["Vest", "Hat", "Scarf"]) assert.ok(names.has(piece), piece);
     const rig = json.nodes.find((n) => n.extras?.hand_L);
     assert.equal(rig?.extras.hand_L.length, 6);
     assert.equal(rig.extras.face_far.length, 13);
@@ -61,7 +71,11 @@ for (const gender of ["male", "female"]) {
     for (const k of ["nose", "nose_width", "eyes", "brow_height"]) assert.ok(keys("Body").includes(k), `face ${k}`);
     for (const k of BROWS) assert.ok(keys("Brows").includes(`brows_${k}`), `brows ${k}`);
     for (const k of ["build", "hips"]) assert.ok(keys("Trousers").includes(k), `trousers ${k}`);
-    assert.ok(data.length < 6e6, `${(data.length / 1e6).toFixed(1)} MB is a lot to send to every tablet`);
+    for (const style of STYLES.filter((s) => s !== "shaved")) assert.ok(keys(`Hair_${style}`).includes("hat"), `${style} under the hat`);
+    for (const style of ["long", "wavy"]) assert.ok(keys(`Hair_${style}`).includes("scarf"), `${style} over the scarf`);
+    // 5.8 MB with the hairstyles and sliders; the vest, hat and scarf (and the hair's room for
+    // them) added about 0.4 MB
+    assert.ok(data.length < 6.5e6, `${(data.length / 1e6).toFixed(1)} MB is a lot to send to every tablet`);
   });
 }
 
@@ -174,7 +188,7 @@ test("the posed skeleton follows the joints, so tools and the cleaning pole sit 
 
 test("walking keeps the upper body centered over the hips on both avatar rigs", async () => {
   for (const gender of ["male", "female"]) await loadModel(gender);
-  for (const look of [{}, { gender: "female" }, { top: "work-vest" }]) {
+  for (const look of [{}, { gender: "female" }, CLASSIC_LOOK]) {
     const P = makeColonist(look);
     const aheadOfHips = () => {
       P.root.updateMatrixWorld(true);
@@ -196,7 +210,7 @@ test("walking keeps the upper body centered over the hips on both avatar rigs", 
 
 test("the forward elbow bends more than the trailing elbow in the careful walk", async () => {
   for (const gender of ["male", "female"]) await loadModel(gender);
-  for (const look of [{}, { gender: "female" }, { top: "work-vest" }]) {
+  for (const look of [{}, { gender: "female" }, CLASSIC_LOOK]) {
     const P = makeColonist(look);
     const pos = (part) => part.getWorldPosition(new Vector3());
     for (let i = 0; i < 40; i++) P.animate({ moving: true, phase: 0 });
@@ -241,7 +255,7 @@ test("the wrist follows the careful arm swing and holds still around a carried t
 test("a flat stance foot stays on the ground and in place as the avatar moves over it", async () => {
   for (const gender of ["male", "female"]) await loadModel(gender);
   const cases = [[{}, false, 9.5], [{ gender: "female", height: 100 }, false, 9.5],
-    [{ top: "work-vest" }, false, 9.5], [{ gender: "female", height: 0 }, true, 6.7]];
+    [CLASSIC_LOOK, false, 9.5], [{ gender: "female", height: 0 }, true, 6.7]];
   for (const [look, slow, distancePerRadian] of cases) {
     const P = makeColonist(look);
     const ankle = P.root.getObjectByName("Foot_R") || P.figure.ankles[0], point = new Vector3();
@@ -264,7 +278,7 @@ test("a flat stance foot stays on the ground and in place as the avatar moves ov
 test("the careful walk rolls from a planted heel onto the toes on every rig", async () => {
   for (const gender of ["male", "female"]) await loadModel(gender);
   const cases = [[{}, -2.83, -2.77, 7.38], [{ gender: "female" }, -2.61, -1.95, 6.86],
-    [{ top: "work-vest" }, -3.22, -1.5, 4.9]];
+    [CLASSIC_LOOK, -3.22, -1.5, 4.9]];
   for (const [look, sole, heel, toe] of cases) {
     const P = makeColonist(look);
     const ankle = P.root.getObjectByName("Foot_R") || P.figure.ankles[0];
@@ -304,18 +318,56 @@ test("the careful walk transfers weight toward the supporting boot", async () =>
   P.dispose();
 });
 
-test("makeColonist shows the classic figure until the drawn one fits", async () => {
+test("makeColonist dresses the drawn figure in every outfit, and keeps the classic one for a look it can't show", async () => {
   await loadModel();
   const W = makeColonist({ cosmetic: "hat" });
-  assert.equal(W.kind, "classic");
-  W.setLook({ gender: "male", style: "curly" });
   assert.equal(W.kind, "drawn");
   assert.ok(W.hands[1] && W.toolSlot && W.head);
   W.setTool("scrub");
-  W.setLook({ gender: "male", style: "curly", top: "work-vest" });
+  W.setLook({ gender: "male", style: "curly", top: "work-vest", cosmetic: "scarf" });
+  assert.equal(W.kind, "drawn");
+  W.setLook({ gender: "male", style: "curly", cosmetic: "something-new" });
   assert.equal(W.kind, "classic");
   assert.equal(W.toolKind, "scrub");
   W.dispose();
+});
+
+test("the vest, the hat and the scarf show when chosen, and the hair makes room for them", async () => {
+  for (const gender of ["male", "female"]) {
+    await loadModel(gender);
+    const P = makeDrawnColonist({ gender, style: "long" });
+    const shown = (name) => {
+      let on = false;
+      P.root.getObjectByName(name).traverse((o) => { if (o.isMesh) on ||= o.visible; });
+      return on;
+    };
+    const colour = (part) => {
+      let c = null;
+      P.root.traverse((o) => { if (o.isMesh && o.userData.part === part) c = o.material.color.getHexString(); });
+      return c;
+    };
+    const hair = (key) => {
+      let v = null;
+      P.root.getObjectByName("Hair_long").traverse((o) => {
+        if (o.isMesh && o.morphTargetDictionary && key in o.morphTargetDictionary) v = o.morphTargetInfluences[o.morphTargetDictionary[key]];
+      });
+      return v;
+    };
+    assert.deepEqual(["Vest", "Hat", "Scarf"].map(shown), [false, false, false], `${gender}: the shirt-jacket alone`);
+    assert.equal(colour("Sleeves"), "c9764a", "the sleeves are the jacket's");
+    P.setLook({ gender, style: "long", top: "work-vest", jacket: "#4f7f86" });
+    assert.equal(shown("Vest"), true);
+    for (const part of ["Sleeves", "Collar", "VestShirt"]) assert.equal(colour(part), "d8cab0", `${part} is the shirt's cream under the vest`);
+    assert.equal(colour("Shirt"), "4f7f86", "the vest is the jacket colour");
+    P.setLook({ gender, style: "long", cosmetic: "hat" });
+    assert.deepEqual(["Vest", "Hat", "Scarf"].map(shown), [false, true, false], `${gender}: the hat`);
+    assert.deepEqual([hair("hat"), hair("scarf")], [1, 0], "the hair tucks into the hat");
+    P.setLook({ gender, style: "long", cosmetic: "scarf" });
+    assert.deepEqual(["Vest", "Hat", "Scarf"].map(shown), [false, false, true], `${gender}: the scarf`);
+    assert.deepEqual([hair("hat"), hair("scarf")], [0, 1], "the hair lies over the scarf");
+    assert.equal(colour("Scarf"), "36426c");
+    P.dispose();
+  }
 });
 
 test("the painted shading follows players when they switch to a saved cosmetic outfit", async () => {
@@ -334,11 +386,12 @@ test("the painted shading follows players when they switch to a saved cosmetic o
 
 test("changing a classic outfit leaves its equipped tool's shading alone", async () => {
   await loadModel();
-  const P = makeColonist({ cosmetic: "hat" });
+  const P = makeColonist({ cosmetic: "something-new" });
+  assert.equal(P.kind, "classic");
   P.setTool("broom");
   const tool = P.toolSlot.getObjectByProperty("isMesh", true);
   const paint = tool.material;
-  P.setLook({ cosmetic: "hat", jacket: "#178480" });
+  P.setLook({ cosmetic: "something-new", jacket: "#178480" });
   assert.strictEqual(tool.material, paint);
   P.dispose();
 });

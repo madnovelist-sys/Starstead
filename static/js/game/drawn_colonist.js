@@ -3,7 +3,9 @@
 // needs it, cloned for each person, coloured and shaped from their look and posed with the same
 // moves as the classic figure (makeHuman in models3d.js). Every hairstyle is in the model; the
 // chosen one shows (none, for bald). Every eyebrow shape is a shape on the brows; the chosen one
-// is turned on.
+// is turned on. The work vest's pieces, the hat and the scarf are in the model too (Vest, Hat,
+// Scarf) and show when chosen; under the vest the sleeves, collar and cuffs are the shirt's cream.
+// Each hairstyle has a "hat" shape (tucked into the crown) and a "scarf" shape (lifted over it).
 //
 // makeColonist() is what the game and the Me page use. It shows the drawn figure once the model
 // has loaded and the look is one it can show; otherwise it shows the classic figure, so nobody
@@ -24,8 +26,14 @@ const MODEL_URLS = {
 const HAND_SCALE = 0.8;        // the base mesh's hands are big for a figure this size
 const GRIP = 2.4;               // from the wrist to where a tool sits in the palm
 const TROUSERS = { work: "#484f55", patched: "#555c54", trail: "#76634e" };
+const SHIRT = "#d8cab0";        // the cream shirt under the work vest (the classic figure's too)
 const FIXED = { Undershirt: "#e4d4b8", Sclera: "#d7c6af", Pupil: "#1e1712",
-  Brass: "#ae9571", Sole: "#372f26", Laces: "#ac9374" };
+  Brass: "#ae9571", Sole: "#372f26", Laces: "#ac9374", VestShirt: SHIRT,
+  Felt: "#7a624b", Hatband: "#4c3a2d", Scarf: "#36426c", ScarfStripe: "#e5cc88" };
+// the pieces each look option shows (named in the model), and the cosmetics the model can wear
+// (the glowmoth flies alongside, so any figure has it)
+const PIECES = ["Vest", "Hat", "Scarf"];
+const COSMETICS = new Set(["", "hat", "scarf", "glowmoth"]);
 const FACE_PARTS = new Set(["Sclera", "Iris", "Pupil", "Brows", "Lips"]);
 // the Me page's face and body sliders: each is a shape on the model, at full strength when the
 // slider is at 100 and reversed at 0 (50 is the figure as modelled)
@@ -74,9 +82,18 @@ export function onDrawnColonistReady(fn) {
   listeners.add(fn);
 }
 
-/** Looks the drawn figure can show as chosen. The rest keep the classic figure for now. */
-export function drawnFits(look = {}) {
-  return !look.cosmetic && (look.top || "field-jacket") !== "work-vest";
+/** The model pieces a look needs: the vest's, and the hat or the scarf. */
+function piecesFor(look) {
+  return [look.top === "work-vest" && "Vest", look.cosmetic === "hat" && "Hat", look.cosmetic === "scarf" && "Scarf"]
+    .filter(Boolean);
+}
+
+/** Whether the drawn figure can show a look as chosen: every look the Me page offers, if the
+ * model has the pieces it needs (a model from before they were made keeps the classic figure for
+ * those). */
+export function drawnFits(look = {}, model = models[bodyOf(look)]) {
+  if (!COSMETICS.has(look.cosmetic || "")) return false;
+  return !model || piecesFor(look).every((name) => model.pieces.has(name));
 }
 
 let choiceInAddress;
@@ -163,8 +180,10 @@ function prepare(scene) {
   const eyeY = notes.eye_y || EYE_Y;
   const mouth = lip?.getCenter(new THREE.Vector3());
   const faceFrame = mouth ? [eyeX, eyeY, mouth.y, mouth.z, lip.max.x] : null;
+  const pieces = new Set();
+  scene.traverse((o) => { if (PIECES.includes(o.name)) pieces.add(o.name); });
   return { scene, restWorld, restPos, parentWorld, order, armFix, skinFar, armShift,
-    shoulderShift: notes.shoulder_shift || 0, eyeY, faceFrame };
+    shoulderShift: notes.shoulder_shift || 0, eyeY, faceFrame, pieces };
 }
 
 // At game distance the face's small shapes (nose, eye sockets, cheeks) are a few pixels across,
@@ -219,13 +238,16 @@ export function makeDrawnColonist(look) {
   const body = new THREE.Group(); root.add(body);
   const figure = cloneSkinned(src.scene); body.add(figure);
   const R = { root, body, look: null, kind: "drawn", gender, eyeY: src.eyeY };
-  const bones = {}, meshes = [], hair = {};
+  const bones = {}, meshes = [], hair = {}, pieces = {};
   figure.traverse((o) => {
     if (o.isBone) bones[o.name] ||= o;
-    // a style is one mesh, or a group of them when it has more than one material (brass, stubble)
+    // a style is one mesh, or a group of them when it has more than one material (brass, stubble);
+    // so is each outfit piece (the hat's felt and band)
     if (o.isMesh) {
       const top = o.parent?.name?.startsWith("Hair_") ? o.parent : o.name.startsWith("Hair_") ? o : null;
       if (top) (hair[top.name.slice(5)] ||= []).push(o);
+      const piece = PIECES.includes(o.parent?.name) ? o.parent.name : PIECES.includes(o.name) ? o.name : null;
+      if (piece) (pieces[piece] ||= []).push(o);
     }
     if (o.isMesh) {
       o.userData.part = o.material.name;
@@ -316,8 +338,11 @@ export function makeDrawnColonist(look) {
     const jacket = L.jacket || "#c9764a", skin = L.skin || "#e0b08a", tint = L.hair || "#5a3a26";
     // stubble (shaved, and the undercut's sides): the hair's colour with the skin showing through
     const stubble = "#" + new THREE.Color(skin).lerp(new THREE.Color(tint), 0.65).getHexString();
+    const vest = L.top === "work-vest";
     const colours = {
       ...FIXED, Skin: skin, Shirt: jacket, Trim: darker(jacket, 0.84), Hair: tint, Stubble: stubble, Iris: L.iris || "#6a4a30",
+      // under the vest, the shirt's own sleeves, collar and cuffs show
+      Sleeves: vest ? SHIRT : jacket, Collar: vest ? SHIRT : jacket, Cuff: darker(vest ? SHIRT : jacket, vest ? 0.86 : 0.84),
       Brows: darker(tint === "#e8dcc2" ? skin : tint, 0.59), Lips: lipsFor(skin),
       Trousers: TROUSERS[L.trousers] || TROUSERS.work, Boots: L.boots === "riding" ? "#57412f" : "#6b4a32",
     };
@@ -327,12 +352,16 @@ export function makeDrawnColonist(look) {
     for (const m of meshes) m.material = m.userData.part === "Skin" ? (R.inkDetail === false ? smallSkinPaint : skinPaint)
       : colonistPaint(m.userData.part, colours[m.userData.part] || jacket, src.faceFrame, face);
     for (const [name, parts] of Object.entries(hair)) for (const m of parts) m.visible = name === style;
+    const worn = piecesFor(L);
+    for (const [name, parts] of Object.entries(pieces)) for (const m of parts) m.visible = worn.includes(name);
     for (const m of meshes) {
       const shapes = m.morphTargetDictionary;
       if (!shapes) continue;
       for (const k of SLIDERS) if (k in shapes) m.morphTargetInfluences[shapes[k]] = slider(L, k);
       // the eyebrows' shape: one of their shapes on, or none for the usual soft arch
       for (const [k, i] of Object.entries(shapes)) if (k.startsWith("brows_")) m.morphTargetInfluences[i] = k === `brows_${L.brows}` ? 1 : 0;
+      // the hair under a hat tucks into the crown; over a scarf it lifts clear of the wrap
+      for (const k of ["hat", "scarf"]) if (k in shapes) m.morphTargetInfluences[shapes[k]] = L.cosmetic === k ? 1 : 0;
     }
     // broader shoulders carry the arms out with them; a fuller body or wider hips let them hang wider
     const shift = slider(L, "shoulders") * src.shoulderShift;

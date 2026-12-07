@@ -1,4 +1,6 @@
-# Starstead 1.0 (alpha 33) · Hand-drawn
+# Starstead 1.0 (alpha 34) · Hand-drawn
+
+**New in alpha 34 (hat, scarf and work vest).** The Wayfarer hat, the Starlight scarf and the work vest are now part of the new colonist. Under the hat, hair tucks into the crown and still shows below the brim, with every hairstyle. The scarf is now night blue with gold stripes, and long hair lies over it. The vest goes over a cream shirt. Wearing the glowmoth no longer switches you back to the old figure.
 
 **New in alpha 33 (eyes and facial hair).** Smaller irises and rounder pupils give colonists more natural eye proportions. The short beard and goatee join the mustache at both corners of the mouth, with bare skin around the lips.
 
@@ -181,15 +183,16 @@ static/
                           landscape fade, picking, grime decals, fading what's in front of you
   js/game/models3d.js     sculpted miniatures: people, sailbacks, cottage, pump, panels, salvage, trees
   js/game/drawn_colonist.js  the colonist modelled in Blender: loads his or her model, colours, shapes
-                          and poses it, and falls back to the classic figure (makeHuman) for looks it
-                          can't show yet (a hat, a scarf, the work vest)
+                          and poses it, and dresses it (the work vest, hat and scarf are in the model);
+                          the classic figure (makeHuman) stands in until the model has loaded
   js/game/colonist_paint.js  painted cel shading for colonists' skin, hair and clothes
   js/game/colonist_stride.js  the walk and run: planted feet, heel-to-toe roll, shoulder turn
   js/game/face_options.js  makeup and facial hair presets
   js/vendor/three.min.js  three.js r187 (MIT, see three-LICENSE.txt), bundled so it works offline
   js/vendor/loaders, utils  three.js r187's glTF loader and its helpers, imports pointed at three.min.js
   art/colonist/colonist.glb, colonist-female.glb  the exported colonists, each with all twelve
-                          hairstyles (built by art/colonist/scripts in Blender)
+                          hairstyles, the work vest, the hat and the scarf (built by art/colonist/scripts
+                          in Blender)
   js/game/draw.js         procedural illustration for the 2D scenes: people, sailbacks, props, icons
   js/game/grime.js        scrubbable grime surfaces (hi-res masks synced as coarse cells)
   js/game/creature.js     the creature mind: drives, comfort distance, memories, commands

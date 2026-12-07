@@ -13,6 +13,9 @@ Either body (male or female) exports the same way: the build notes which body it
 landmarks on the scene, and heights tuned on the male go through body_profile's Z() and
 built(). Every hairstyle is its own mesh (Hair_<style>); the game shows the chosen one.
 Shape keys carry the Me page's face sliders and the body sliders (build, shoulders, hips).
+The work vest's pieces, the hat and the scarf are their own meshes too (Vest, Hat, Scarf), and
+every hairstyle has a "hat" shape (the hair above the band tucked into the crown) and a "scarf"
+shape (hair lifted clear of the scarf), which the game turns on with them (outfits.py).
 """
 import math
 import os
@@ -27,6 +30,7 @@ from mathutils.kdtree import KDTree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from body_profile import MALE_MARKS, Profile  # noqa: E402
 from hair_styles import STYLES  # noqa: E402
+from outfits import Hat, Scarf  # noqa: E402
 
 B = Profile("male", MALE_MARKS)      # the body being exported; main() sets it from the build
 SCALE = 41.0       # game units per metre: puts the eyes where the classic figure's are (him)
@@ -45,10 +49,13 @@ ROLES = {
     "Shirt": ["Shirt", "Collar", "Cuff", "Placket", "Button", "Pocket", "Undershirt"],
     "Trousers": ["Trousers"],
     "Boots": ["Boot", "Sole", "Lace"],
+    "Vest": ["Vest "],
+    "Hat": ["Hat "],
+    "Scarf": ["Scarf "],
 }
 HAIR_ROLES = tuple(f"Hair_{style}" for style in STYLES)
-HEAD_PIECES = ("Eye.", "Brow.", "Mouth")
-SHIRT_PIECES = ("Collar", "Cuff", "Placket", "Button", "Pocket", "Undershirt")
+HEAD_PIECES = ("Eye.", "Brow.", "Mouth", "Hat ")
+SHIRT_PIECES = ("Collar", "Cuff", "Placket", "Button", "Pocket", "Undershirt", "Vest ", "Scarf ")
 FOOT_PIECES = ("Boot", "Sole", "Lace")
 
 
@@ -260,7 +267,7 @@ def smoothstep(x, a, b):
     return t * t * (3 - 2 * t)
 
 
-FACE_ROLES = ("Body", "Eyes", "Brows", "Mouth", *HAIR_ROLES)
+FACE_ROLES = ("Body", "Eyes", "Brows", "Mouth", "Hat", *HAIR_ROLES)
 FACE_SLIDERS = ("face_width", "face_length", "jaw", "nose", "nose_width", "eyes", "brow_height")
 MOUTH_SLIDERS = ("mouth_shape", "lip_thickness")
 EAR_SLIDERS = ("ear_position", "ear_shape", "ear_size")
@@ -372,6 +379,25 @@ def add_face_shapes(joined):
             sliders += EAR_SLIDERS
         add_keys(obj, {name: field(name, p) for name in sliders})
     return eye_z
+
+
+def add_outfit_shapes(joined, hat, scarf):
+    """Each hairstyle's "hat" and "scarf" shapes: under the hat, the hair above the band tucks
+    inside the crown and what's just below comes in toward it; with the scarf, hair that falls
+    over the wrap lifts clear of it (outfits.Hat.tuck, outfits.Scarf.lift)."""
+    for role in HAIR_ROLES:
+        if role not in joined:
+            continue
+        obj = joined[role]
+        p = np.array([v.co[:] for v in obj.data.vertices]) / SCALE        # metres
+        fields = {}
+        if hat:
+            fields["hat"] = np.array([hat.tuck(q)[:] for q in p]) - p
+        if scarf:
+            fields["scarf"] = np.array([scarf.lift(q)[:] for q in p]) - p
+        for d in fields.values():          # the file keeps only the points that move: leave the
+            d[np.linalg.norm(d, axis=1) < 3e-4] = 0      # ones that would move a hair's breadth
+        add_keys(obj, fields)
 
 
 def add_keys(obj, fields):
@@ -529,6 +555,8 @@ def main(out):
     scene = bpy.context.scene
     B = Profile(scene.get("colonist_body", "male"), list(scene.get("colonist_marks", MALE_MARKS)))
     SCALE = B.game_scale
+    hat = Hat(list(scene["outfit_hat"])) if "outfit_hat" in scene else None
+    scarf = Scarf(list(scene["outfit_scarf"])) if "outfit_scarf" in scene else None
     print(f"  body {B.kind}, {SCALE} game units per metre")
     for o in bpy.data.objects:
         o.animation_data_clear()
@@ -599,6 +627,7 @@ def main(out):
         bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
     eye_z = add_face_shapes(joined)
     add_body_shapes(joined, arm)
+    add_outfit_shapes(joined, hat, scarf)
     arm["eye_y"] = eye_z * SCALE
     arm["face_far"] = face_far(eye_z)
     print("  eye height", round(arm["eye_y"], 2), "face egg", [round(v, 2) for v in arm["face_far"]])

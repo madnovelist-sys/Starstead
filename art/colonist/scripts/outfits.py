@@ -1,0 +1,545 @@
+"""The outfit pieces beyond the shirt-jacket, built on whichever body build_colonist.py is making:
+the work vest, and the two cosmetics a colonist can wear (content.py COSMETICS), the Wayfarer hat
+and the Starlight scarf. Each is its own set of pieces, named "Vest ...", "Hat ..." and
+"Scarf ...", so the game can show the chosen ones.
+
+- The vest is the shirt-jacket's body with the sleeves taken off at an armhole. The sleeves are
+  their own material ("Sleeves"), which the game paints in the jacket colour, or in the shirt's
+  cream under a vest (and the collar and cuffs with them). The vest's own pieces are piping
+  round each armhole and down a V neck, and the cream shirt front showing in the V.
+- The hat: a felt crown with a centre dent and a pinched front, a leather band, and a brim that
+  turns up a little at the sides. It sits on the head with room for a layer of hair under it.
+  The export gives every hairstyle a "hat" shape that tucks the hair above the band inside the
+  crown (Hat.tuck), so whatever the style, only what falls below the brim shows.
+- The scarf: one thick wrap round the neck over the collar, a knot at the front and two tails
+  down the chest: night blue, with starlight-gold stripes near their ends. Hair that falls over it lifts clear of it
+  (the export's "scarf" shape, Scarf.lift).
+
+The hat's and scarf's measurements are kept on the scene ("outfit_hat", "outfit_scarf") so the
+export can rebuild Hat and Scarf and fit each hairstyle to them.
+"""
+import math
+
+import bmesh
+import bpy
+import numpy as np
+from mathutils import Vector
+from mathutils.bvhtree import BVHTree
+
+K = None          # build_colonist, for its materials, helpers and the body profile (set by build_all)
+TAU = 2 * math.pi
+N = 48            # directions round the head and neck the hat and scarf are measured in
+AROUND = 40       # points round the hat and the scarf's wrap (each is a few hundred more in the game)
+
+
+def smoothstep(x, a, b):
+    t = min(1.0, max(0.0, (x - a) / (b - a)))
+    return t * t * (3 - 2 * t)
+
+
+def around(a):
+    """The direction at angle a round a vertical axis: 0 is straight ahead (-Y), then toward +X."""
+    return Vector((math.sin(a), -math.cos(a), 0.0))
+
+
+def angle_of(dx, dy):
+    return math.atan2(dx, -dy) % TAU
+
+
+def sample(values, a):
+    """One of N values taken round an axis (from the front, toward +X), at any angle."""
+    f = (a % TAU) / TAU * N
+    i = int(f) % N
+    t = f - math.floor(f)
+    return values[i] * (1 - t) + values[(i + 1) % N] * t
+
+
+def mesh_object(name, verts, faces, mat_names, face_mats=None, thickness=0.0, offset=-1.0):
+    me = bpy.data.meshes.new(name)
+    me.from_pydata([tuple(v) for v in verts], [], faces)
+    for m in mat_names:
+        me.materials.append(K.material(m))
+    if face_mats:
+        me.polygons.foreach_set("material_index", face_mats)
+    for poly in me.polygons:
+        poly.use_smooth = True
+    obj = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(obj)
+    if thickness:
+        mod = obj.modifiers.new("Thickness", "SOLIDIFY")
+        mod.thickness = thickness
+        mod.offset = offset
+        mod.use_rim = True
+        mod.use_even_offset = True
+    return obj
+
+
+def grid_faces(cols, rows, closed=True):
+    """Quads over a grid stored row by row (`cols` points a row), wrapping round if closed."""
+    faces = []
+    for j in range(rows - 1):
+        for i in range(cols if closed else cols - 1):
+            i2 = (i + 1) % cols
+            faces.append((j * cols + i, j * cols + i2, (j + 1) * cols + i2, (j + 1) * cols + i))
+    return faces
+
+
+# ------------------------------------------------------------------ the work vest
+
+def armhole_plane(shirt, side):
+    """The plane the vest's armhole lies in, on one side: through the armpit (the lowest point
+    where the torso region meets the shoulder region) and a little further out at the top of the
+    shoulder, so the vest keeps a strap of shoulder and the deltoid goes with the sleeve."""
+    me = shirt.data
+    sets = np.zeros(len(me.polygons), dtype=np.int32)
+    me.attributes[".sculpt_face_set"].data.foreach_get("value", sets)
+    torso, cap = set(), set()
+    for p in me.polygons:
+        if sets[p.index] == 259:
+            torso.update(p.vertices)
+        elif sets[p.index] == 260:
+            cap.update(p.vertices)
+    co = np.array([me.vertices[i].co[:] for i in torso & cap])
+    co = co[np.sign(co[:, 0]) == side]
+    pit = Vector(co[np.argmin(co[:, 2])])
+    rise = 0.17 * K.B.shoulder ** 0.5
+    out = 0.014 * K.B.shoulder
+    normal = Vector((side, 0.0, -out / rise)).normalized()
+    return pit, normal
+
+
+def mark_sleeves(shirt):
+    """Paint the sleeves their own material ("Sleeves"): the upper arm and forearm regions, and
+    the part of the shoulder region beyond the armhole, cut along the armhole so the line is
+    clean. The game paints them in the jacket colour, or in the shirt's cream under a vest."""
+    me = shirt.data
+    if me.materials.find("Sleeves") < 0:
+        me.materials.append(K.material("Sleeves"))
+    sleeve_mat = me.materials.find("Sleeves")
+    planes = {side: armhole_plane(shirt, side) for side in (-1, 1)}
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    layer = bm.faces.layers.int.get(".sculpt_face_set")
+    for side, (pit, normal) in planes.items():
+        faces = [f for f in bm.faces if f[layer] == 260 and math.copysign(1, f.calc_center_median().x) == side]
+        geom = list({e for f in faces for e in f.edges}) + list({v for f in faces for v in f.verts}) + faces
+        bmesh.ops.bisect_plane(bm, geom=geom, dist=1e-5, plane_co=pit, plane_no=normal)
+    for f in bm.faces:
+        c = f.calc_center_median()
+        side = 1 if c.x > 0 else -1
+        pit, normal = planes[side]
+        if f[layer] in (262, 263) or (f[layer] == 260 and (c - pit).dot(normal) > 0):
+            f.material_index = sleeve_mat
+    bm.to_mesh(me)
+    bm.free()
+
+
+def edge_loops_between(obj, inside):
+    """Ordered rings of the edges between faces where inside(face) is true and the rest."""
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bm.normal_update()
+    nxt = {}
+    for e in bm.edges:
+        if len(e.link_faces) != 2:
+            continue
+        a, b = (inside(f) for f in e.link_faces)
+        if a != b:
+            u, v = e.verts
+            nxt.setdefault(u, []).append(v)
+            nxt.setdefault(v, []).append(u)
+    seen, loops = set(), []
+    for start in nxt:
+        if start in seen:
+            continue
+        loop, prev, cur = [], None, start
+        while cur not in seen:
+            seen.add(cur)
+            loop.append((cur.co.copy(), cur.normal.copy()))
+            options = [v for v in nxt[cur] if v is not prev and v not in seen]
+            if not options:
+                break
+            prev, cur = cur, options[0]
+        if len(loop) > 8:
+            loops.append(loop)
+    bm.free()
+    return loops
+
+
+def resample(points, step, closed):
+    """Even spacing along a polyline of (point, normal) pairs."""
+    pts = points + ([points[0]] if closed else [])
+    lengths = [0.0]
+    for (a, _), (b, _) in zip(pts, pts[1:]):
+        lengths.append(lengths[-1] + (b - a).length)
+    total = lengths[-1]
+    n = max(8, int(total / step))
+    out = []
+    j = 0
+    for k in range(n if closed else n + 1):
+        s = total * k / n
+        while j < len(lengths) - 2 and lengths[j + 1] < s:
+            j += 1
+        t = (s - lengths[j]) / max(1e-9, lengths[j + 1] - lengths[j])
+        (a, na), (b, nb) = pts[j], pts[j + 1]
+        out.append((a.lerp(b, t), na.lerp(nb, t).normalized()))
+    return out
+
+
+def piping(name, path, closed, width=0.0045, height=0.0028, lift=0.0018, mat_name="Trim", sides=6):
+    """A rounded cord laid along a path on a garment: a flat oval in section, on the surface."""
+    verts = []
+    n = len(path)
+    for k, (p, nrm) in enumerate(path):
+        a = path[(k - 1) % n][0] if closed or k else p
+        b = path[(k + 1) % n][0] if closed or k < n - 1 else p
+        tangent = (b - a).normalized()
+        across = nrm.cross(tangent).normalized()
+        up = tangent.cross(across).normalized()
+        centre = p + up * lift
+        for s in range(sides):
+            phi = TAU * s / sides
+            verts.append(centre + across * math.cos(phi) * width + up * math.sin(phi) * height)
+    faces = []
+    for k in range(n if closed else n - 1):
+        k2 = (k + 1) % n
+        for s in range(sides):
+            s2 = (s + 1) % sides
+            faces.append((k * sides + s, k2 * sides + s, k2 * sides + s2, k * sides + s2))
+    if not closed:
+        faces.append(tuple(range(sides))[::-1])
+        faces.append(tuple((n - 1) * sides + s for s in range(sides)))
+    return mesh_object(name, verts, faces, [mat_name])
+
+
+def build_vest(shirt):
+    """The vest's own pieces: piping round each armhole and down the V, and the cream shirt front
+    showing in the V. (The sleeves were marked by mark_sleeves.)"""
+    sleeve_mat = shirt.data.materials.find("Sleeves")
+    loops = edge_loops_between(shirt, lambda f: f.material_index == sleeve_mat)
+    loops.sort(key=lambda l: -len(l))
+    for loop in loops[:2]:
+        side = "L" if sum(p.x for p, _ in loop) > 0 else "R"
+        piping(f"Vest armhole {side}", resample(loop, 0.008, closed=True), closed=True)
+    # the V: from either side of the collar's front down to a point above the pockets
+    deps = bpy.context.evaluated_depsgraph_get()
+    tree = BVHTree.FromObject(shirt, deps)
+    neck = max(K.boundary_loops(shirt), key=lambda l: sum(p.z for p in l) / len(l))
+    neck_z = sum(p.z for p in neck) / len(neck)
+    front = [p for p in neck if p.y < sum(q.y for q in neck) / len(neck)]
+    top_z = min(p.z for p in front if abs(p.x) < 0.05) - 0.002
+    bottom_z = K.B.Z(1.305)
+    half = 0.046 * K.B.chest ** 0.5
+
+    def on_shirt(x, z, lift):
+        hit = tree.ray_cast(Vector((x, -0.6, z)), Vector((0, 1, 0)))
+        return (hit[0] + hit[1] * lift, hit[1]) if hit[0] else None
+
+    rows, cols = 10, 6
+    verts, index = [], {}
+    for j in range(rows + 1):
+        z = bottom_z + (top_z - bottom_z) * j / rows
+        w = half * (z - bottom_z) / (top_z - bottom_z)
+        for i in range(cols + 1):
+            hit = on_shirt(-w + 2 * w * i / cols, z, 0.0062)
+            if hit:
+                index[(i, j)] = len(verts)
+                verts.append(hit[0])
+    faces = []
+    for j in range(rows):
+        for i in range(cols):
+            quad = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+            if all(q in index for q in quad):
+                faces.append(tuple(index[q] for q in quad))
+    mesh_object("Vest shirt front", verts, faces, ["VestShirt"], thickness=0.0015)
+    for side in (-1, 1):
+        path = []
+        for k in range(15):
+            z = bottom_z + (top_z - bottom_z) * k / 14
+            w = half * (z - bottom_z) / (top_z - bottom_z)
+            hit = on_shirt(side * (w + 0.001), z, 0.0062)
+            if hit:
+                path.append(hit)
+        piping(f"Vest V {'L' if side > 0 else 'R'}", path, closed=False, lift=0.0016)
+    print(f"  vest: armholes {[len(l) for l in loops[:2]]}, V from {bottom_z:.3f} to {top_z:.3f} (neck {neck_z:.3f})")
+
+
+# ------------------------------------------------------------------ the hat
+
+CLEAR = 0.016        # from the skin to the crown at the band: room for a layer of hair
+BAND_UP = 0.052      # the band's height above the eyes at the sides,
+BAND_TILT = 0.015    #   this much higher at the front and lower at the back (the hat sits back)
+BAND_H = 0.016       # the leather band's height
+TOP_ROOM = 0.030     # the crown's rim above the top of the skull, before the front slopes down
+FRONT_DROP = 0.014   # the crown slopes down to the front by this much
+BULGE = 0.03         # the crown's sides swell this much (fraction of its radius) halfway up
+TAPER = 0.12         # and it narrows to 1 - TAPER at the top
+PINCH = 0.10         # two pinches either side of the front, at the top
+DOME = 0.010         # the top rises this much toward the middle
+DENT = 0.016         # and the centre dent runs front to back this deep
+DENT_W = 0.022       # and about this wide
+BRIM = 0.052         # the brim's width at the sides and back,
+BRIM_FRONT = 0.008   #   this much wider in front
+CURL = 0.020         # the brim turns up this much at its edge at the sides
+DROOP = 0.004        # and dips this much in front
+
+
+class Hat:
+    """The hat's shape, from its measurements on this head: the axis (cx, cy), the crown's top
+    height, and for N directions round the head the band's radius and height."""
+
+    def __init__(self, spec):
+        self.cx, self.cy, self.top_z = spec[:3]
+        self.rb = list(spec[3:3 + N])
+        self.zb = list(spec[3 + N:3 + 2 * N])
+
+    @staticmethod
+    def measure(tree, eye_z, skull_top):
+        """Fit the hat to the head: find the head's middle at band height, then the skin's
+        distance from it all round."""
+        def band_z(a):
+            return eye_z + BAND_UP + BAND_TILT * math.cos(a)
+
+        def reach(c, a):
+            o = Vector((c.x, c.y, band_z(a)))
+            hit = tree.ray_cast(o, around(a), 0.4)
+            return (hit[0] - o).length if hit[0] else None
+
+        c = Vector((0.0, -0.035, 0.0))
+        front, back = reach(c, 0.0), reach(c, math.pi)
+        c.y += (back - front) / 2
+        rb = [reach(c, TAU * i / N) + CLEAR for i in range(N)]
+        zb = [band_z(TAU * i / N) for i in range(N)]
+        return [0.0, c.y, skull_top + TOP_ROOM] + rb + zb
+
+    def spec(self):
+        return [self.cx, self.cy, self.top_z] + self.rb + self.zb
+
+    def band(self, a):
+        return sample(self.rb, a), sample(self.zb, a)
+
+    def rim_z(self, a):
+        return self.top_z - 0.004 - FRONT_DROP * max(0.0, math.cos(a))
+
+    def side(self, a, t):
+        """The crown's side, t from the band (0) to the rim (1): (radius, height)."""
+        rb, zb = self.band(a)
+        off = abs((a + math.pi) % TAU - math.pi)
+        pinch = math.exp(-((off - 0.75) / 0.4) ** 2)
+        r = rb * (1 + BULGE * math.sin(math.pi * t) - TAPER * t * t) * (1 - PINCH * t ** 1.5 * pinch)
+        return r, zb + (self.rim_z(a) - zb) * t
+
+    def top(self, a, u):
+        """The crown's top, u from the middle (0) to the rim (1): (radius, height)."""
+        rt, zt = self.side(a, 1.0)
+        r = rt * u
+        x = r * math.sin(a)
+        dent = DENT * math.exp(-(x / DENT_W) ** 2) * (1 - smoothstep(u, 0.7, 1.0))
+        return r, zt + DOME * (1 - u * u) - dent
+
+    def brim(self, a, u):
+        """The brim, u from the band (0) to the edge (1): (radius, height)."""
+        rb, zb = self.band(a)
+        width = BRIM + BRIM_FRONT * max(0.0, math.cos(a))
+        z = zb + CURL * u ** 1.5 * math.sin(a) ** 2 - DROOP * u * max(0.0, math.cos(a)) ** 2
+        return rb + width * u, z
+
+    def at(self, a, r, z):
+        d = around(a)
+        return Vector((self.cx + d.x * r, self.cy + d.y * r, z))
+
+    def tuck(self, p, margin=0.006, fade=0.03):
+        """Where a point of hair goes under the hat: above the band, inside the crown (`margin`
+        inside its outer surface); for `fade` below the band, drawn in toward the band, so the
+        hair comes out from under the brim."""
+        x, y, z = p
+        dx, dy = x - self.cx, y - self.cy
+        r = math.hypot(dx, dy)
+        a = angle_of(dx, dy)
+        rb, zb = self.band(a)
+        if z < zb - fade:
+            return Vector(p)
+        zt = self.rim_z(a)
+        t = min(1.0, max(0.0, (z - zb) / (zt - zb)))
+        limit = self.side(a, t)[0] - margin
+        if z < zb:
+            if r > limit:
+                r -= (r - limit) * smoothstep(z, zb - fade, zb)
+            return self.at(a, r, z)
+        r = min(r, limit)
+        u = min(1.0, r / self.side(a, 1.0)[0])
+        z = min(z, self.top(a, u)[1] - margin)
+        return self.at(a, r, z)
+
+
+def build_hat(body, eye_z):
+    tree = K.head_bvh(body)
+    hit = tree.ray_cast(Vector((0, -0.035, eye_z)), Vector((0, 0, 1)), 0.5)
+    hat = Hat(Hat.measure(tree, eye_z, hit[0].z))
+    angles = [TAU * i / AROUND for i in range(AROUND)]
+    # the crown: up the side, then in across the top to a point in the middle (seen only from
+    # outside, so a single skin)
+    rows = []
+    for k in range(7):
+        rows.append([hat.side(a, k / 6) for a in angles])
+    for k in range(1, 7):
+        rows.append([hat.top(a, 1 - k / 7) for a in angles])
+    verts = [hat.at(a, r, z) for row in rows for a, (r, z) in zip(angles, row)]
+    faces = grid_faces(AROUND, len(rows))
+    pole = len(verts)
+    verts.append(hat.at(0.0, 0.0, hat.top(0.0, 0.0)[1]))
+    last = (len(rows) - 1) * AROUND
+    faces += [(last + i, last + (i + 1) % AROUND, pole) for i in range(AROUND)]
+    mesh_object("Hat crown", verts, faces, ["Felt"])
+    # the band round the bottom of the crown
+    verts = []
+    for k in range(3):
+        for a in angles:
+            rb, zb = hat.band(a)
+            t = (BAND_H * k / 2) / (hat.rim_z(a) - zb)
+            r, z = hat.side(a, t)
+            verts.append(hat.at(a, r + 0.0022, z + (0.0004 if k == 0 else 0.0)))
+    mesh_object("Hat band", verts, grid_faces(AROUND, 3), ["Hatband"])
+    # the brim, from just inside the crown out to its edge
+    verts = []
+    for k in range(6):
+        for a in angles:
+            r, z = hat.brim(a, k / 5)
+            verts.append(hat.at(a, r - (0.004 if k == 0 else 0.0), z))
+    mesh_object("Hat brim", verts, grid_faces(AROUND, 6), ["Felt"], thickness=0.0035)
+    bpy.context.scene["outfit_hat"] = hat.spec()
+    print(f"  hat: band {min(hat.rb):.3f}..{max(hat.rb):.3f} from the axis, crown top {hat.top_z:.3f}")
+    return hat
+
+
+# ------------------------------------------------------------------ the scarf
+
+WRAP_R = 0.016       # the wrap's half-thickness, out from the neck,
+WRAP_H = 0.020       #   and its half-height
+WRAP_DIP = 0.012     # it sits this much lower in front
+KNOT_AT = 0.42       # the knot's angle round from the front, toward +X (the figure's left)
+TAIL_W = 0.042       # the tails' width
+
+
+class Scarf:
+    """The wrap's shape: the axis (cx, cy), the wrap's half-thickness and half-height, and for N
+    directions round the neck its centre line's distance and height."""
+
+    def __init__(self, spec):
+        self.cx, self.cy, self.rr, self.rz = spec[:4]
+        self.rp = list(spec[4:4 + N])
+        self.zc = list(spec[4 + N:4 + 2 * N])
+
+    def spec(self):
+        return [self.cx, self.cy, self.rr, self.rz] + self.rp + self.zc
+
+    def centre(self, a):
+        return sample(self.rp, a), sample(self.zc, a)
+
+    def at(self, a, r, z):
+        d = around(a)
+        return Vector((self.cx + d.x * r, self.cy + d.y * r, z))
+
+    def lift(self, p, clear=0.004, reach=0.025):
+        """Where a point of hair goes so it lies over the wrap, `clear` off it; the lift eases
+        off over `reach` above and below it."""
+        x, y, z = p
+        dx, dy = x - self.cx, y - self.cy
+        r = math.hypot(dx, dy)
+        a = angle_of(dx, dy)
+        rp, zc = self.centre(a)
+        s = (z - zc) / (self.rz + reach)
+        if abs(s) >= 1 or r < rp - self.rr - 0.03:
+            return Vector(p)
+        need = rp + (self.rr + clear) * math.sqrt(1 - s * s)
+        return self.at(a, max(r, need), z)
+
+
+def build_scarf(shirt):
+    neck = max(K.boundary_loops(shirt), key=lambda l: sum(p.z for p in l) / len(l))
+    centre = sum(neck, Vector()) / len(neck)
+    cx, cy = centre.x, centre.y
+
+    def neck_reach(a):
+        """How far the collar's foot is from the axis in direction a (from the shirt's neck)."""
+        best, rb = None, 0.0
+        for p in neck:
+            pa = angle_of(p.x - cx, p.y - cy)
+            d = abs((pa - a + math.pi) % TAU - math.pi)
+            if best is None or d < best:
+                best, rb = d, math.hypot(p.x - cx, p.y - cy)
+        return rb
+
+    rp, zc = [], []
+    for i in range(N):
+        a = TAU * i / N
+        rp.append(neck_reach(a) + 0.007 + WRAP_R)
+        zc.append(centre.z + 0.010 - WRAP_DIP * max(0.0, math.cos(a)) ** 1.5)
+    scarf = Scarf([cx, cy, WRAP_R, WRAP_H] + rp + zc)
+    # the wrap: a thick, soft tube round the neck, a little fuller where the cloth overlaps
+    sides = 10
+    verts = []
+    for i in range(AROUND):
+        a = TAU * i / AROUND
+        r0, z0 = scarf.centre(a)
+        fold = 1 + 0.10 * math.sin(2 * a + 0.6)
+        for s in range(sides):
+            phi = TAU * s / sides
+            verts.append(scarf.at(a, r0 + WRAP_R * fold * math.cos(phi), z0 + WRAP_H * math.sin(phi)))
+    faces = []
+    for i in range(AROUND):
+        i2 = (i + 1) % AROUND
+        for s in range(sides):
+            s2 = (s + 1) % sides
+            faces.append((i * sides + s, i * sides + s2, i2 * sides + s2, i2 * sides + s))
+    mesh_object("Scarf wrap", verts, faces, ["Scarf"])
+    # the knot, at the front a little to one side
+    r0, z0 = scarf.centre(KNOT_AT)
+    knot_at = scarf.at(KNOT_AT, r0 + WRAP_R * 0.9, z0 - 0.006)
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=8, radius=1, location=knot_at)
+    knot = bpy.context.active_object
+    knot.name = "Scarf knot"
+    knot.scale = (0.024, 0.018, 0.025)
+    knot.rotation_euler = (0.0, 0.25, -KNOT_AT)
+    knot.data.materials.append(K.material("Scarf"))
+    for poly in knot.data.polygons:
+        poly.use_smooth = True
+    # two tails from under the knot down the chest, the shorter one over the longer
+    deps = bpy.context.evaluated_depsgraph_get()
+    tree = BVHTree.FromObject(shirt, deps)
+    for name, x0, x1, length, lift in (("Scarf tail 1", knot_at.x + 0.004, knot_at.x + 0.022, 0.20, 0.013),
+                                       ("Scarf tail 2", knot_at.x - 0.010, knot_at.x - 0.024, 0.155, 0.019)):
+        rows, cols = 16, 3
+        verts, index, mats = [], {}, []
+        for j in range(rows + 1):
+            t = j / rows
+            z = knot_at.z - 0.006 - length * t
+            xc = x0 + (x1 - x0) * t * t
+            w = TAIL_W * (0.80 + 0.20 * min(1.0, t * 3)) / 2
+            for i in range(cols + 1):
+                x = xc - w + 2 * w * i / cols
+                hit = tree.ray_cast(Vector((x, -0.6, z)), Vector((0, 1, 0)))
+                if hit[0]:
+                    index[(i, j)] = len(verts)
+                    verts.append(hit[0] + hit[1] * (lift + 0.004 * (1 - t)))
+        faces = []
+        for j in range(rows):
+            t = (j + 0.5) / rows
+            stripe = 0.80 < t < 0.85 or 0.90 < t < 0.95
+            for i in range(cols):
+                quad = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+                if all(q in index for q in quad):
+                    faces.append(tuple(index[q] for q in quad))
+                    mats.append(1 if stripe else 0)
+        mesh_object(name, verts, faces, ["Scarf", "ScarfStripe"], mats, thickness=0.004)
+    bpy.context.scene["outfit_scarf"] = scarf.spec()
+    print(f"  scarf: wrap {min(rp):.3f}..{max(rp):.3f} from the neck's axis, knot at {tuple(round(v, 3) for v in knot_at)}")
+    return scarf
+
+
+def build_all(body, shirt, eye_z, kit):
+    global K
+    K = kit
+    build_vest(shirt)
+    build_hat(body, eye_z)
+    build_scarf(shirt)
