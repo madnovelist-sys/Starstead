@@ -6,6 +6,8 @@
 // is turned on. The work vest's pieces, the hat and the scarf are in the model too (Vest, Hat,
 // Scarf) and show when chosen; under the vest the sleeves, collar and cuffs are the shirt's cream.
 // Each hairstyle has a "hat" shape (tucked into the crown) and a "scarf" shape (lifted over it).
+// So are the patched trousers' knee patches (Patches) and the riding boots' tall shafts (Riding):
+// with riding boots the boots' laces hide and the trousers' "riding" shape tucks them in.
 //
 // makeColonist() is what the game and the Me page use. It shows the drawn figure once the model
 // has loaded and the look is one it can show; otherwise it shows the classic figure, so nobody
@@ -29,10 +31,11 @@ const TROUSERS = { work: "#484f55", patched: "#555c54", trail: "#76634e" };
 const SHIRT = "#d8cab0";        // the cream shirt under the work vest (the classic figure's too)
 const FIXED = { Undershirt: "#e4d4b8", Sclera: "#d7c6af", Pupil: "#1e1712",
   Brass: "#ae9571", Sole: "#372f26", Laces: "#ac9374", VestShirt: SHIRT,
-  Felt: "#7a624b", Hatband: "#4c3a2d", Scarf: "#36426c", ScarfStripe: "#e5cc88" };
+  Felt: "#7a624b", Hatband: "#4c3a2d", Scarf: "#36426c", ScarfStripe: "#e5cc88", Patch: "#657270", Stitch: "#c9b791" };
 // the pieces each look option shows (named in the model), and the cosmetics the model can wear
-// (the glowmoth flies alongside, so any figure has it)
-const PIECES = ["Vest", "Hat", "Scarf"];
+// (the glowmoth flies alongside, so any figure has it); the lace-up boots' laces are a piece too,
+// hidden under riding boots
+const PIECES = ["Vest", "Hat", "Scarf", "Patches", "Riding", "Laces"];
 const COSMETICS = new Set(["", "hat", "scarf", "glowmoth"]);
 const FACE_PARTS = new Set(["Sclera", "Iris", "Pupil", "Brows", "Lips"]);
 // the Me page's face and body sliders: each is a shape on the model, at full strength when the
@@ -82,10 +85,10 @@ export function onDrawnColonistReady(fn) {
   listeners.add(fn);
 }
 
-/** The model pieces a look needs: the vest's, and the hat or the scarf. */
+/** The model pieces a look needs: the vest's, the hat or the scarf, the knee patches, the riding boots. */
 function piecesFor(look) {
-  return [look.top === "work-vest" && "Vest", look.cosmetic === "hat" && "Hat", look.cosmetic === "scarf" && "Scarf"]
-    .filter(Boolean);
+  return [look.top === "work-vest" && "Vest", look.cosmetic === "hat" && "Hat", look.cosmetic === "scarf" && "Scarf",
+    look.trousers === "patched" && "Patches", look.boots === "riding" && "Riding"].filter(Boolean);
 }
 
 /** Whether the drawn figure can show a look as chosen: every look the Me page offers, if the
@@ -338,13 +341,14 @@ export function makeDrawnColonist(look) {
     const jacket = L.jacket || "#c9764a", skin = L.skin || "#e0b08a", tint = L.hair || "#5a3a26";
     // stubble (shaved, and the undercut's sides): the hair's colour with the skin showing through
     const stubble = "#" + new THREE.Color(skin).lerp(new THREE.Color(tint), 0.65).getHexString();
-    const vest = L.top === "work-vest";
+    const vest = L.top === "work-vest", riding = L.boots === "riding";
     const colours = {
       ...FIXED, Skin: skin, Shirt: jacket, Trim: darker(jacket, 0.84), Hair: tint, Stubble: stubble, Iris: L.iris || "#6a4a30",
       // under the vest, the shirt's own sleeves, collar and cuffs show
       Sleeves: vest ? SHIRT : jacket, Collar: vest ? SHIRT : jacket, Cuff: darker(vest ? SHIRT : jacket, vest ? 0.86 : 0.84),
       Brows: darker(tint === "#e8dcc2" ? skin : tint, 0.59), Lips: lipsFor(skin),
-      Trousers: TROUSERS[L.trousers] || TROUSERS.work, Boots: L.boots === "riding" ? "#57412f" : "#6b4a32",
+      Trousers: TROUSERS[L.trousers] || TROUSERS.work, Boots: riding ? "#57412f" : "#6b4a32",
+      BootCuff: darker(riding ? "#57412f" : "#6b4a32", 0.78),
     };
     const face = faceOption(L);
     skinPaint = colonistPaint("Skin", skin, src.faceFrame, face);
@@ -352,7 +356,7 @@ export function makeDrawnColonist(look) {
     for (const m of meshes) m.material = m.userData.part === "Skin" ? (R.inkDetail === false ? smallSkinPaint : skinPaint)
       : colonistPaint(m.userData.part, colours[m.userData.part] || jacket, src.faceFrame, face);
     for (const [name, parts] of Object.entries(hair)) for (const m of parts) m.visible = name === style;
-    const worn = piecesFor(L);
+    const worn = [...piecesFor(L), !riding && "Laces"];
     for (const [name, parts] of Object.entries(pieces)) for (const m of parts) m.visible = worn.includes(name);
     for (const m of meshes) {
       const shapes = m.morphTargetDictionary;
@@ -362,6 +366,8 @@ export function makeDrawnColonist(look) {
       for (const [k, i] of Object.entries(shapes)) if (k.startsWith("brows_")) m.morphTargetInfluences[i] = k === `brows_${L.brows}` ? 1 : 0;
       // the hair under a hat tucks into the crown; over a scarf it lifts clear of the wrap
       for (const k of ["hat", "scarf"]) if (k in shapes) m.morphTargetInfluences[shapes[k]] = L.cosmetic === k ? 1 : 0;
+      // the trouser legs (and their patches) tuck into riding boots
+      if ("riding" in shapes) m.morphTargetInfluences[shapes.riding] = riding ? 1 : 0;
     }
     // broader shoulders carry the arms out with them; a fuller body or wider hips let them hang wider
     const shift = slider(L, "shoulders") * src.shoulderShift;

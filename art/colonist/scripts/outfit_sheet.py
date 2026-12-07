@@ -1,6 +1,7 @@
-"""Render the outfit pieces on a colonist, for review: the shirt-jacket, the work vest, the scarf
-and the hat, from the front three-quarter and the back three-quarter and at the size they appear
-in play, then the hat over every hairstyle. In the game's cel paint and ink (lookdev.py).
+"""Render the outfit pieces on a colonist, for review: the shirt-jacket, the work vest, the scarf,
+the hat, the patched trousers and the riding boots, from the front three-quarter and the back
+three-quarter and at the size they appear in play, then the hat over every hairstyle. In the
+game's cel paint and ink (lookdev.py).
 
     Blender --background colonist-rigged.blend --python outfit_sheet.py -- OUT.png [JACKET]
 
@@ -20,6 +21,8 @@ import lookdev as L  # noqa: E402
 from hair_styles import STYLES  # noqa: E402
 
 CREAM = "#d8cab0"          # the shirt under a vest (drawn_colonist.js)
+TROUSERS = {"work": "#484f55", "patched": "#555c54", "trail": "#76634e"}
+BOOTS = {"lace-up": "#6b4a32", "riding": "#57412f"}
 TW, TH = 330, 560
 
 
@@ -34,12 +37,17 @@ def darker(h, k):
 
 
 def piece(name):
-    """What a mesh is: ("hair", style), ("vest",), ("hat",), ("scarf",) or ("body",)."""
+    """What a mesh is: ("hair", style), ("vest",), ("hat",), ("scarf",), ("patches",), ("riding",),
+    ("laces",) or ("body",). (In the export's file the patches, riding boots and laces are the
+    objects "Patches", "Riding" and "Laces"; in the build's, "Patch ...", "Riding ..." and "Lace ...".)"""
     if name.startswith(("Hair_", "Hair ")):
         return ("hair", name[5:].split(" ")[0] if name[4] == "_" else name.split()[1])
     for kind in ("Vest", "Hat", "Scarf"):
         if name == kind or name.startswith(kind + " "):
             return (kind.lower(),)
+    for kind, prefixes in (("patches", ("Patches", "Patch ")), ("riding", ("Riding",)), ("laces", ("Laces", "Lace "))):
+        if name.startswith(prefixes):
+            return (kind,)
     return ("body",)
 
 
@@ -64,21 +72,25 @@ def main(out, jacket="#c9764a"):
     cels = {m.name[:-6]: m for m in bpy.data.materials if m.name.endswith(" (cel)")}
     trim = darker(jacket, 0.84)
 
-    def dress(top="field-jacket", cosmetic="", style="short"):
-        vest = top == "work-vest"
+    def dress(top="field-jacket", cosmetic="", style="short", trousers="work", boots="lace-up"):
+        vest, riding = top == "work-vest", boots == "riding"
         for name, colour in (("Shirt", jacket), ("Trim", trim), ("Sleeves", CREAM if vest else jacket),
-                             ("Collar", CREAM if vest else jacket), ("Cuff", darker(CREAM, 0.86) if vest else trim)):
+                             ("Collar", CREAM if vest else jacket), ("Cuff", darker(CREAM, 0.86) if vest else trim),
+                             ("Trousers", TROUSERS[trousers]), ("Boots", BOOTS[boots]), ("BootCuff", darker(BOOTS[boots], 0.78))):
             if name in cels:
                 set_colour(cels[name], hex_linear(colour))
         for o in meshes:
             kind = piece(o.name)
             o.hide_render = {"hair": kind[-1] != style, "vest": not vest, "hat": cosmetic != "hat",
-                             "scarf": cosmetic != "scarf"}.get(kind[0], False)
+                             "scarf": cosmetic != "scarf", "patches": trousers != "patched", "riding": not riding,
+                             "laces": riding}.get(kind[0], False)
             keys = o.data.shape_keys
             if keys:
                 for k in keys.key_blocks:
                     if k.name in ("hat", "scarf"):
                         k.value = 1.0 if k.name == cosmetic else 0.0
+                    elif k.name == "riding":
+                        k.value = 1.0 if riding else 0.0
                     elif k.name != "Basis":
                         k.value = 0.0
 
@@ -97,7 +109,8 @@ def main(out, jacket="#c9764a"):
         return tile
 
     looks = [("jacket", dict()), ("vest", dict(top="work-vest")), ("scarf", dict(cosmetic="scarf", style="long")),
-             ("hat", dict(cosmetic="hat"))]
+             ("hat", dict(cosmetic="hat")), ("patched", dict(trousers="patched")), ("riding", dict(boots="riding")),
+             ("patched-riding", dict(top="work-vest", trousers="patched", boots="riding"))]
     rows = []
     for label, look in looks:
         dress(**look)
@@ -113,25 +126,28 @@ def main(out, jacket="#c9764a"):
         dress(cosmetic="hat", style=style)
         hats.append(shot(f"hat-{style}", math.radians(30), 0.25, head, height * 0.33, 220, 240, 1.4))
         hats.append(shot(f"hat-{style}-back", math.radians(160), 0.25, head, height * 0.33, 220, 240, 1.4))
-    # lay out: the four looks across, two views and the game size each; the hats below, 8 a row
+    # lay out: the looks four across, two views and the game size each; the hats below, 8 a row
     gap = 10
     look_w = 2 * TW + 200 + 3 * gap
+    per_row = 4
+    look_rows = math.ceil(len(rows) / per_row)
     hat_cols = 8
     hat_rows = math.ceil(len(hats) / hat_cols)
-    W = max(len(rows) * (look_w + gap), hat_cols * (220 + gap) + gap)
-    Hh = TH + 2 * gap + hat_rows * (240 + gap) + gap
+    W = max(per_row * (look_w + gap), hat_cols * (220 + gap) + gap)
+    Hh = look_rows * (TH + gap) + gap + hat_rows * (240 + gap) + gap
     sheet = np.ones((Hh, W, 4), dtype=np.float32)
     sheet[..., :3] = L.PAPER
-    top = Hh - gap - TH                      # Blender image rows run bottom-up
-    for r, row in enumerate(rows):
-        x = gap + r * (look_w + gap)
+    for r, row in enumerate(rows):            # Blender image rows run bottom-up
+        top = Hh - (r // per_row + 1) * (TH + gap)
+        x = gap + (r % per_row) * (look_w + gap)
         for k, tile in enumerate(row):
             h, w = tile.shape[:2]
             sheet[top + TH - h:top + TH, x:x + w] = tile
             x += w + gap
+    below = Hh - look_rows * (TH + gap)
     for i, tile in enumerate(hats):
         r, c = divmod(i, hat_cols)
-        y = top - gap - (r + 1) * (240 + gap)
+        y = below - gap - (r + 1) * (240 + gap)
         x = gap + c * (220 + gap)
         sheet[y:y + 240, x:x + 220] = tile
     img = bpy.data.images.new("outfit sheet", W, Hh, alpha=True)
