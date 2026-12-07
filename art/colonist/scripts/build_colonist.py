@@ -8,7 +8,8 @@ on any other body go through Z() (body_profile.py), which maps them onto the sam
 First pass (proportions and colour blocking): smooth the body, bring the head to the
 model sheet's size, puff the clothed areas out a little so they read as garments,
 paint skin, shirt, trousers and boots, and add eyes, brows and a first hair mass.
-Garments, hairstyles, face sliders and the rig come in later passes.
+Garments, hairstyles, face sliders and the rig come in later passes. The hairstyles are in
+hair_styles.py; the work vest, the hat and the scarf in outfits.py.
 """
 import math
 import os
@@ -23,6 +24,7 @@ from mathutils.bvhtree import BVHTree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from body_profile import FOOT_SETS as _FOOT_SETS, MALE_MARKS, Profile, marks as base_marks, which_body  # noqa: E402
 import hair_styles  # noqa: E402
+import outfits  # noqa: E402
 
 # The game's default look (models3d.js makeHuman): skin, jacket, hair and work trousers.
 COLOURS = {
@@ -42,6 +44,16 @@ COLOURS = {
     "Brass": "#ae9571",
     "Sole": "#372f26",
     "Laces": "#ac9374",
+    # the shirt-jacket's sleeves, collar and cuffs: in the jacket's colours, or the shirt's cream
+    # under the work vest (the game paints them; outfits.py)
+    "Sleeves": "#c9764a",
+    "Collar": "#c9764a",
+    "Cuff": "#a9633e",
+    "VestShirt": "#d8cab0",
+    "Felt": "#7a624b",       # the Wayfarer hat
+    "Hatband": "#4c3a2d",
+    "Scarf": "#36426c",      # the Starlight scarf: night blue, with starlight-gold stripes
+    "ScarfStripe": "#e5cc88",
 }
 HEAD_SCALE = 0.88          # about 6.3 heads tall without hair, as on the model sheet
 CHIN_Z, NECK_Z = 1.475, 1.41
@@ -783,13 +795,13 @@ def dress_shirt(shirt, body_tree):
         ry = ry_front if math.cos(a) > 0 else ry_back
         # a little lower at the front, as a collar sits
         oval.append(Vector((centre.x + math.sin(a) * rx, centre.y - math.cos(a) * ry, centre.z - 0.006 * max(0.0, math.cos(a)))))
-    band_from_loop("Collar", oval, ("up", 0.024), 0.002, "Shirt", gap_front=0.014)
+    band_from_loop("Collar", oval, ("up", 0.024), 0.002, "Collar", gap_front=0.014)
     cuffs = sorted(loops, key=lambda l: -abs(sum(p.x for p in l) / len(l)))[:2]
     for i, loop in enumerate(cuffs):
         centre = sum(loop, Vector()) / len(loop)
         # up the arm, toward the shoulder
         toward = (Vector((math.copysign(0.18 * B.shoulder, centre.x), 0, B.Z(1.40))) - centre).normalized()
-        band_from_loop(f"Cuff {'LR'[i]}", loop, ("arm", 0.032, toward), 0.0035, "Trim")
+        band_from_loop(f"Cuff {'LR'[i]}", loop, ("arm", 0.032, toward), 0.0035, "Cuff")
     neck_z = sum(p.z for p in neck) / len(neck)
     hem_z = min(sum(p.z for p in l) / len(l) for l in loops)
     surface_patch("Placket", tree, -0.011, 0.011, hem_z + 0.004, neck_z - 0.004, 0.0015, "Trim", n=12)
@@ -953,6 +965,8 @@ def main(out, kind=None):
     tidy_garment(shirt, 60, {"bottom", "top", "sides"}, iron=25, repuff=0.004)
     tidy_garment(trousers, 20, {"bottom", "top"})
     shape_bust(shirt)
+    outfits.K = sys.modules[__name__]
+    outfits.mark_sleeves(shirt)
     for garment in (shirt, trousers):
         thicken(garment)
     dress_shirt(shirt, tree)
@@ -961,6 +975,8 @@ def main(out, kind=None):
     deps = bpy.context.evaluated_depsgraph_get()
     clothes = [BVHTree.FromObject(bpy.data.objects[n], deps) for n in ("Shirt", "Collar", "Trousers")]
     hair_styles.build_all(body, shirt, head_bvh(body), clothes, eye_z, sys.modules[__name__], only=STYLES_ONLY)
+    # the work vest's pieces, the hat and the scarf (the game shows the chosen ones)
+    outfits.build_all(body, shirt, eye_z, sys.modules[__name__])
     # the rig script reads these to place the joints on this body
     bpy.context.scene["colonist_body"] = kind
     bpy.context.scene["colonist_marks"] = list(B.marks)
