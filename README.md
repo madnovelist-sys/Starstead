@@ -1,4 +1,6 @@
-# Starstead 1.0 (alpha 36) · Hand-drawn
+# Starstead 1.0 (alpha 37) · Hand-drawn
+
+**New in alpha 37 (patched trousers and riding boots).** In **Me → Appearance → Clothing**, Patched trousers now have worn patches stitched on both knees. Riding boots are now tall leather boots that come up to just below the knee, with a darker turned-down top. Your trousers tuck into them. Both work with the vest, the hat and the scarf.
 
 **New in alpha 36 (a snug scarf).** The Starlight scarf now wraps snugly around the neck, covering the collar, instead of sitting loose on the shoulders. It's a little slimmer, and long hair still falls over it.
 

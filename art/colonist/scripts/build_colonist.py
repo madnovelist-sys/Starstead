@@ -54,6 +54,9 @@ COLOURS = {
     "Hatband": "#4c3a2d",
     "Scarf": "#36426c",      # the Starlight scarf: night blue, with starlight-gold stripes
     "ScarfStripe": "#e5cc88",
+    "Patch": "#657270",      # the patched trousers' knee patches
+    "Stitch": "#c9b791",     #   and the stitching round them
+    "BootCuff": "#4f3a29",   # the riding boots' turned-down tops (the game darkens the boot colour)
 }
 HEAD_SCALE = 0.88          # about 6.3 heads tall without hair, as on the model sheet
 CHIN_Z, NECK_Z = 1.475, 1.41

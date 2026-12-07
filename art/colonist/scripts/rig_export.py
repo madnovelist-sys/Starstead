@@ -30,7 +30,7 @@ from mathutils.kdtree import KDTree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from body_profile import MALE_MARKS, Profile  # noqa: E402
 from hair_styles import STYLES  # noqa: E402
-from outfits import Hat, Scarf  # noqa: E402
+from outfits import GATHER, Hat, Scarf, riding_shafts  # noqa: E402
 
 B = Profile("male", MALE_MARKS)      # the body being exported; main() sets it from the build
 SCALE = 41.0       # game units per metre: puts the eyes where the classic figure's are (him)
@@ -48,15 +48,19 @@ ROLES = {
     **{f"Hair_{style}": [f"Hair {style} "] for style in STYLES},
     "Shirt": ["Shirt", "Collar", "Cuff", "Placket", "Button", "Pocket", "Undershirt"],
     "Trousers": ["Trousers"],
-    "Boots": ["Boot", "Sole", "Lace"],
+    "Boots": ["Boot", "Sole"],
+    "Laces": ["Lace"],
     "Vest": ["Vest "],
     "Hat": ["Hat "],
     "Scarf": ["Scarf "],
+    "Patches": ["Patch "],
+    "Riding": ["Riding "],
 }
 HAIR_ROLES = tuple(f"Hair_{style}" for style in STYLES)
 HEAD_PIECES = ("Eye.", "Brow.", "Mouth", "Hat ")
 SHIRT_PIECES = ("Collar", "Cuff", "Placket", "Button", "Pocket", "Undershirt", "Vest ", "Scarf ")
 FOOT_PIECES = ("Boot", "Sole", "Lace")
+TROUSER_PIECES = ("Patch ",)
 
 
 def role_of(name):
@@ -227,6 +231,51 @@ def copy_nearest(src, dst):
     assign(dst, [ws[tree.find(dst.matrix_world @ v.co)[1]] for v in dst.data.vertices])
 
 
+def foot_weights(obj, arm):
+    """A boot piece's weights: the foot's at the sole, easing to the shin's above the ankle, so
+    a boot's shaft stays inside the trouser leg when the foot stays flat and the shin leans."""
+    side = "L" if (obj.matrix_world @ obj.data.vertices[0].co).x > 0 else "R"
+    ankle = arm.data.bones[f"Foot_{side}"].head_local.z
+    ws = []
+    for v in obj.data.vertices:
+        up = float(smoothstep((obj.matrix_world @ v.co).z, ankle + 0.015, ankle + 0.085))
+        ws.append({f"Foot_{side}": 1.0 - up, f"Shin_{side}": up} if up > 0 else {f"Foot_{side}": 1.0})
+    return ws
+
+
+def leg_sides(obj, co, below):
+    """Which leg each vertex of `obj` is on, 1 (the left, +X) or -1, given its positions `co`:
+    below the height `below`, where the legs are apart, the leg it's joined to (her trouser hems
+    flare in past the middle), and above that the side it's on."""
+    n = len(co)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    low = co[:, 2] < below
+    for e in obj.data.edges:
+        a, b = e.vertices
+        if low[a] and low[b]:
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[ra] = rb
+    roots = np.array([find(i) for i in range(n)])
+    side = np.where(co[:, 0] >= 0, 1, -1)
+    for r in np.unique(roots[low]):
+        members = (roots == r) & low
+        side[members] = 1 if co[members, 0].mean() >= 0 else -1
+    return side
+
+
+def legs_apart(shafts):
+    """A height (metres) below which the legs are apart: just above the riding boots' reach."""
+    return max(max(s.top) for s in shafts.values()) + GATHER + 0.02
+
+
 def fix_unweighted(obj):
     """Any vertex bone heat missed takes the weights of its nearest weighted neighbour."""
     ws = weights_of(obj)
@@ -381,10 +430,19 @@ def add_face_shapes(joined):
     return eye_z
 
 
-def add_outfit_shapes(joined, hat, scarf):
+def add_outfit_shapes(joined, hat, scarf, shafts=None):
     """Each hairstyle's "hat" and "scarf" shapes: under the hat, the hair above the band tucks
     inside the crown and what's just below comes in toward it; with the scarf, hair that falls
-    over the wrap lifts clear of it (outfits.Hat.tuck, outfits.Scarf.lift)."""
+    over the wrap lifts clear of it (outfits.Hat.tuck, outfits.Scarf.lift). And the trousers'
+    (and their patches') "riding" shape: the legs tuck into the riding boots (outfits.Shaft.tuck)."""
+    for role in ("Trousers", "Patches"):
+        if shafts and role in joined:
+            obj = joined[role]
+            p = np.array([v.co[:] for v in obj.data.vertices]) / SCALE
+            side = leg_sides(obj, p, legs_apart(shafts))
+            d = np.array([shafts[s].tuck(q)[:] for q, s in zip(p, side)]) - p
+            d[np.linalg.norm(d, axis=1) < 3e-4] = 0
+            add_keys(obj, {"riding": d})
     for role in HAIR_ROLES:
         if role not in joined:
             continue
@@ -557,6 +615,7 @@ def main(out):
     SCALE = B.game_scale
     hat = Hat(list(scene["outfit_hat"])) if "outfit_hat" in scene else None
     scarf = Scarf(list(scene["outfit_scarf"])) if "outfit_scarf" in scene else None
+    shafts = riding_shafts(list(scene["outfit_riding"])) if "outfit_riding" in scene else None
     print(f"  body {B.kind}, {SCALE} game units per metre")
     for o in bpy.data.objects:
         o.animation_data_clear()
@@ -577,6 +636,7 @@ def main(out):
         fix_unweighted(bpy.data.objects[name])
     record_hands(bpy.data.objects["Body"], arm)
     shirt = bpy.data.objects["Shirt"]
+    trousers = bpy.data.objects["Trousers"]
     for o in list(bpy.data.objects):
         if o.type != "MESH":
             continue
@@ -586,15 +646,33 @@ def main(out):
             copy_nearest(shirt, o)
         elif o.name.startswith(HEAD_PIECES):
             assign(o, [{"Head": 1.0}] * len(o.data.vertices))
+        elif o.name.startswith(TROUSER_PIECES):
+            copy_nearest(trousers, o)
         elif o.name.startswith(FOOT_PIECES):
-            side = "L" if (o.matrix_world @ o.data.vertices[0].co).x > 0 else "R"
-            # the boot's shaft bends with the shin above the ankle, so it stays inside the trouser leg
-            # when the foot stays flat and the shin leans
-            ankle = arm.data.bones[f"Foot_{side}"].head_local.z
+            assign(o, foot_weights(o, arm))
+        elif o.name.startswith("Riding "):
+            # with the trouser leg it's over, so the two bend alike at the knee; below the trouser
+            # hem, with the boot's ankle it's round
+            hem = min(v.co.z for v in trousers.data.vertices)
+            side = 1 if o.data.vertices[0].co.x > 0 else -1       # and only that leg's
+            tco = np.array([v.co[:] for v in trousers.data.vertices])
+            sides = leg_sides(trousers, tco, legs_apart(shafts)) if shafts else np.sign(tco[:, 0])
+            mine = [v for v in trousers.data.vertices if sides[v.index] == side]
+            near = KDTree(len(mine))
+            for v in mine:
+                near.insert(v.co, v.index)
+            near.balance()
+            leg, foot = weights_of(trousers), foot_weights(o, arm)
             ws = []
-            for v in o.data.vertices:
-                up = float(smoothstep((o.matrix_world @ v.co).z, ankle + 0.015, ankle + 0.085))
-                ws.append({f"Foot_{side}": 1.0 - up, f"Shin_{side}": up} if up > 0 else {f"Foot_{side}": 1.0})
+            for v, low in zip(o.data.vertices, foot):
+                up = float(smoothstep(v.co.z, hem, hem + 0.04))
+                high = leg[near.find(v.co)[1]]
+                mix = {}
+                for name, w in low.items():
+                    mix[name] = mix.get(name, 0.0) + (1 - up) * w
+                for name, w in high.items():
+                    mix[name] = mix.get(name, 0.0) + up * w
+                ws.append(mix)
             assign(o, ws)
     for name in ("Shirt", "Trousers", "Body"):
         apply_modifiers(bpy.data.objects[name])
@@ -627,7 +705,7 @@ def main(out):
         bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
     eye_z = add_face_shapes(joined)
     add_body_shapes(joined, arm)
-    add_outfit_shapes(joined, hat, scarf)
+    add_outfit_shapes(joined, hat, scarf, shafts)
     arm["eye_y"] = eye_z * SCALE
     arm["face_far"] = face_far(eye_z)
     print("  eye height", round(arm["eye_y"], 2), "face egg", [round(v, 2) for v in arm["face_far"]])

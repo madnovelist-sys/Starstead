@@ -1,7 +1,8 @@
 """The outfit pieces beyond the shirt-jacket, built on whichever body build_colonist.py is making:
-the work vest, and the two cosmetics a colonist can wear (content.py COSMETICS), the Wayfarer hat
-and the Starlight scarf. Each is its own set of pieces, named "Vest ...", "Hat ..." and
-"Scarf ...", so the game can show the chosen ones.
+the work vest, the two cosmetics a colonist can wear (content.py COSMETICS), the Wayfarer hat
+and the Starlight scarf, the patched trousers' patches and the riding boots. Each is its own set
+of pieces, named "Vest ...", "Hat ...", "Scarf ...", "Patch ..." and "Riding ...", so the game can
+show the chosen ones.
 
 - The vest is the shirt-jacket's body with the sleeves taken off at an armhole. The sleeves are
   their own material ("Sleeves"), which the game paints in the jacket colour, or in the shirt's
@@ -15,8 +16,14 @@ and the Starlight scarf. Each is its own set of pieces, named "Vest ...", "Hat .
   down the chest: night blue, with starlight-gold stripes near their ends. Hair that falls over it lifts clear of it
   (the export's "scarf" shape, Scarf.lift).
 
-The hat's and scarf's measurements are kept on the scene ("outfit_hat", "outfit_scarf") so the
-export can rebuild Hat and Scarf and fit each hairstyle to them.
+- The patched trousers: a stitched cloth patch on each knee ("Patch ...").
+- The riding boots: a tall leather shaft over each lace-up boot's ankle, up to just below the
+  knee, fullest at the calf and with a darker turned-down top ("Riding ..."). The game hides the
+  laces with them, and the export gives the trousers a "riding" shape that tucks the legs into
+  the shafts and gathers them over the tops (Shaft.tuck).
+
+The hat's, scarf's and shafts' measurements are kept on the scene ("outfit_hat", "outfit_scarf",
+"outfit_riding") so the export can rebuild them and fit the hair and the trousers to them.
 """
 import math
 
@@ -574,9 +581,258 @@ def build_scarf(shirt):
     return scarf
 
 
+# ------------------------------------------------------------------ patched trousers and riding boots
+
+def sample_round(values, a):
+    """One of len(values) values taken round an axis (from the front, toward +X), at any angle."""
+    m = len(values)
+    f = (a % TAU) / TAU * m
+    i = int(f) % m
+    t = f - math.floor(f)
+    return values[i] * (1 - t) + values[(i + 1) % m] * t
+
+
+def knee_points(trousers):
+    """The middle of each trouser leg at the knee, where its thigh and shin regions meet: {side: point}."""
+    me = trousers.data
+    sets = np.zeros(len(me.polygons), dtype=np.int32)
+    me.attributes[".sculpt_face_set"].data.foreach_get("value", sets)
+    thigh, shin = set(), set()
+    for p in me.polygons:
+        if sets[p.index] == 256:
+            thigh.update(p.vertices)
+        elif sets[p.index] == 257:
+            shin.update(p.vertices)
+    co = np.array([me.vertices[i].co[:] for i in thigh & shin])
+    return {side: Vector(co[np.sign(co[:, 0]) == side].mean(axis=0)) for side in (-1, 1)}
+
+
+# the knee patches: side (+1 is the figure's left), how far out from the leg's middle and up from
+# the knee, width, height and turn; not quite a pair, as patches sewn on by hand aren't
+PATCHES = (
+    (1, 0.003, 0.016, 0.082, 0.098, 0.09),
+    (-1, 0.006, 0.004, 0.090, 0.078, -0.06),
+)
+PATCH_ROUND = 5.0     # how square the patches' corners are (a superellipse)
+STITCH_IN = 0.0055    # the stitching round each patch, this far in from its edge
+
+
+def build_patches(trousers):
+    """A cloth patch on the front of each knee, laid on the trouser leg ("Patch knee L", "R")."""
+    deps = bpy.context.evaluated_depsgraph_get()
+    tree = BVHTree.FromObject(trousers, deps)
+    knees = knee_points(trousers)
+    n = 10
+    for side, across, up, w, h, turn in PATCHES:
+        k = knees[side]
+        s_ = "L" if side > 0 else "R"
+
+        def on_leg(u, v, lift):
+            """The point (u across, v up from the patch's middle) on the trouser leg, and its normal."""
+            x = k.x + side * across + u * math.cos(turn) - v * math.sin(turn)
+            z = k.z + up + u * math.sin(turn) + v * math.cos(turn)
+            hit = tree.ray_cast(Vector((x, -0.6, z)), Vector((0, 1, 0)))
+            return (hit[0] + hit[1] * lift, hit[1]) if hit[0] else (None, None)
+
+        index, verts = {}, []
+        for j in range(n + 1):
+            for i in range(n + 1):
+                s, t = 2 * i / n - 1, 2 * j / n - 1
+                m = max(abs(s), abs(t))
+                if m > 0:
+                    q = (abs(s) ** PATCH_ROUND + abs(t) ** PATCH_ROUND) ** (1 / PATCH_ROUND)
+                    s, t = s * m / q, t * m / q
+                p, _ = on_leg(s * w / 2, t * h / 2, 0.0015)
+                if p is not None:
+                    index[(i, j)] = len(verts)
+                    verts.append(p)
+        faces = []
+        for j in range(n):
+            for i in range(n):
+                quad = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+                if all(q in index for q in quad):
+                    faces.append(tuple(index[q] for q in quad))
+        mesh_object(f"Patch knee {s_}", verts, faces, ["Patch"], thickness=0.0018)
+        # running stitches round it, a little in from the edge
+        path = []
+        for i in range(36):
+            a = TAU * i / 36
+            c, s = math.cos(a), math.sin(a)
+            u = math.copysign(abs(c) ** (2 / PATCH_ROUND), c) * (w / 2 - STITCH_IN)
+            v = math.copysign(abs(s) ** (2 / PATCH_ROUND), s) * (h / 2 - STITCH_IN)
+            p, nrm = on_leg(u, v, 0.0015)
+            if p is not None:
+                path.append((p, nrm))
+        piping(f"Patch stitch {s_}", path, True, width=0.0022, height=0.0010, lift=0.0006, mat_name="Stitch", sides=4)
+    print(f"  patches on the knees at {[round(k.z, 3) for k in knees.values()]}")
+
+
+SHAFT_AROUND = 32       # points round a riding boot's shaft
+SHAFT_ROWS = 14         # heights it is measured at, from its foot to its top edge
+SHAFT_FROM = 0.100      # the shaft's foot, just above the boot's instep (times the boot's size, as boot())
+SHAFT_BELOW_KNEE = 0.060    # its top edge is this far below the knee at the back,
+SHAFT_RISE = 0.022      #   and this much higher at the front
+SHAFT_CLEAR = 0.002     # its inside, off the boot's ankle and the trouser leg it's over
+SHAFT_CALF = 0.97       # it's fullest at the calf, this much of the trouser leg's width,
+SHAFT_GATHER = 0.93     #   and at its top this much: the trousers above blouse out over it
+GATHER = 0.04           #   for this far up
+LEATHER = 0.003
+CUFF = 0.022            # the turned-down top, in darker leather,
+CUFF_OUT = 0.0015       #   standing this much proud of the shaft
+REACH = 0.12            # how far out from a leg's axis to look for it
+
+
+class Shaft:
+    """One riding boot's shaft. The leg's axis (x0 + ax z, y0 + ay z at height z), the height of
+    the shaft's foot, and for SHAFT_AROUND directions round the leg (from the front, toward +X)
+    the height of its top edge and how far its inside is from the axis at each of its rows.
+    It flares from the ankle to the top, where it just clears the trouser leg; below that the
+    trousers tuck in (the export's "riding" shape, Shaft.tuck)."""
+
+    def __init__(self, spec):
+        self.x0, self.y0, self.ax, self.ay, self.z0 = spec[:5]
+        m = SHAFT_AROUND
+        self.top = list(spec[5:5 + m])
+        self.rin = [list(spec[5 + m + k * m:5 + m + (k + 1) * m]) for k in range(SHAFT_ROWS)]
+
+    def spec(self):
+        return [self.x0, self.y0, self.ax, self.ay, self.z0] + self.top + [r for row in self.rin for r in row]
+
+    def axis(self, z):
+        return self.x0 + self.ax * z, self.y0 + self.ay * z
+
+    @staticmethod
+    def row_heights(z0, top):
+        """The rows' heights: evenly up the shaft, then the cuff's foot and the top edge."""
+        below = top - CUFF - 0.002
+        return [z0 + (below - z0) * k / (SHAFT_ROWS - 3) for k in range(SHAFT_ROWS - 2)] + [top - CUFF, top]
+
+    def inner(self, a, z):
+        zs = self.row_heights(self.z0, sample_round(self.top, a))
+        z = max(zs[0], min(zs[-1], z))
+        k = 0
+        while k < SHAFT_ROWS - 2 and zs[k + 1] < z:
+            k += 1
+        u = (z - zs[k]) / max(1e-9, zs[k + 1] - zs[k])
+        return sample_round(self.rin[k], a) * (1 - u) + sample_round(self.rin[k + 1], a) * u
+
+    def at(self, a, r, z):
+        cx, cy = self.axis(z)
+        d = around(a)
+        return Vector((cx + d.x * r, cy + d.y * r, z))
+
+    def tuck(self, p, give=0.0015):
+        """Where a point of the trouser leg goes so it is inside the shaft, `give` off it; just
+        above the top edge the leg gathers in to it."""
+        x, y, z = p
+        cx, cy = self.axis(z)
+        dx, dy = x - cx, y - cy
+        r = math.hypot(dx, dy)
+        a = angle_of(dx, dy)
+        top = sample_round(self.top, a)
+        if z > top + GATHER or r < 1e-6:
+            return Vector(p)
+        target = self.inner(a, min(z, top)) - give
+        if z > top:                        # easing out to the leg's own width
+            target += (r - target) * smoothstep(z, top, top + GATHER)
+        return self.at(a, target, z) if r > target else Vector(p)
+
+
+def side_tree(obj, side, deps):
+    """A BVH tree of the faces of `obj` on one side of the figure (where x has the sign of side)."""
+    ev = obj.evaluated_get(deps)
+    me = ev.to_mesh()
+    tree = BVHTree.FromPolygons([v.co.copy() for v in me.vertices],
+                                [tuple(f.vertices) for f in me.polygons if side * f.center.x > 0])
+    ev.to_mesh_clear()
+    return tree
+
+
+def build_riding_boots(trousers):
+    """A tall riding boot's shaft over each lace-up boot's ankle, up to just below the knee
+    ("Riding L", "R"): the game shows them, and hides the laces, for riding boots."""
+    deps = bpy.context.evaluated_depsgraph_get()
+    knees = knee_points(trousers)
+    co = np.array([v.co[:] for v in trousers.data.vertices])
+    angles = [TAU * i / SHAFT_AROUND for i in range(SHAFT_AROUND)]
+    shafts = {}
+    for side in (-1, 1):
+        s = "L" if side > 0 else "R"
+        knee = knees[side]
+        feet = BVHTree.FromObject(bpy.data.objects[f"Boot {s}"], deps)
+        legs = side_tree(trousers, side, deps)   # this leg only: hers are close enough together
+                                                  # that a look from outside one starts in the other
+        # the leg's axis: the middle of the trouser leg from above the hem to below the knee
+        mine = co[np.sign(co[:, 0]) == side]
+        zs, xs, ys = [], [], []
+        for z in np.arange(0.17, knee.z - 0.07, 0.02):
+            band = mine[np.abs(mine[:, 2] - z) < 0.008]
+            if len(band) >= 8:
+                zs.append(z)
+                xs.append(band[:, 0].mean())
+                ys.append(band[:, 1].mean())
+        ax, x0 = np.polyfit(zs, xs, 1)
+        ay, y0 = np.polyfit(zs, ys, 1)
+        z0 = SHAFT_FROM * K.B.boot
+        shaft = Shaft([float(x0), float(y0), float(ax), float(ay), z0] + [0.0] * SHAFT_AROUND * (SHAFT_ROWS + 1))
+
+        def surface(tree, a, z):
+            """How far out from the axis `tree` reaches in direction a at height z (0 if it isn't
+            there). The look starts short of the other leg."""
+            d = around(a)
+            far = shaft.at(a, REACH, z)
+            hit = tree.ray_cast(far, -d, REACH)
+            if not hit[0]:
+                return 0.0
+            cx, cy = shaft.axis(z)
+            return math.hypot(hit[0].x - cx, hit[0].y - cy)
+
+        shaft.top = [knee.z - SHAFT_BELOW_KNEE + SHAFT_RISE * max(0.0, math.cos(a)) ** 1.5 for a in angles]
+        rows = [[0.0] * SHAFT_AROUND for _ in range(SHAFT_ROWS)]
+        for i, a in enumerate(angles):
+            top = shaft.top[i]
+            ankle = max(surface(feet, a, z0 + 0.01 * j) for j in range(6)) + SHAFT_CLEAR
+            calf_z = z0 + 0.62 * (top - z0)
+            calf = surface(legs, a, calf_z) * SHAFT_CALF + SHAFT_CLEAR
+            rim = max(surface(legs, a, top - 0.01 * j) for j in range(3)) * SHAFT_GATHER + SHAFT_CLEAR
+            for k, z in enumerate(Shaft.row_heights(z0, top)):
+                # from the ankle it fills out to the calf, then comes in a little to the top
+                u = (z - z0) / (top - z0)
+                r = ankle + (calf - ankle) * smoothstep(u, 0.08, 0.62) + (rim - calf) * smoothstep(u, 0.62, 1.0)
+                rows[k][i] = max(r, surface(feet, a, z) + SHAFT_CLEAR)
+        # a little smoothing round the leg
+        for k in range(SHAFT_ROWS):
+            row = rows[k]
+            rows[k] = [(row[i - 1] + 2 * row[i] + row[(i + 1) % SHAFT_AROUND]) / 4 for i in range(SHAFT_AROUND)]
+        shaft.rin = rows
+        verts, mats = [], []
+        for k in range(SHAFT_ROWS):
+            for i, a in enumerate(angles):
+                z = Shaft.row_heights(z0, shaft.top[i])[k]
+                proud = CUFF_OUT if k >= SHAFT_ROWS - 2 else 0.0
+                verts.append(shaft.at(a, rows[k][i] + LEATHER + proud, z))
+        faces = grid_faces(SHAFT_AROUND, SHAFT_ROWS)
+        mats = [1 if f // SHAFT_AROUND >= SHAFT_ROWS - 2 else 0 for f in range(len(faces))]
+        mesh_object(f"Riding {s}", verts, faces, ["Boots", "BootCuff"], mats, thickness=LEATHER)
+        shafts[side] = shaft
+        print(f"  riding boot {s}: ankle {min(rows[0]):.3f}..{max(rows[0]):.3f}, top {min(rows[-1]):.3f}..{max(rows[-1]):.3f}"
+              f" from the leg's axis, top edge {min(shaft.top):.3f}..{max(shaft.top):.3f}")
+    bpy.context.scene["outfit_riding"] = shafts[1].spec() + shafts[-1].spec()
+    return shafts
+
+
+def riding_shafts(spec):
+    """The two shafts from the scene's "outfit_riding": {side: Shaft}."""
+    half = len(spec) // 2
+    return {1: Shaft(list(spec[:half])), -1: Shaft(list(spec[half:]))}
+
+
 def build_all(body, shirt, eye_z, kit):
     global K
     K = kit
     build_vest(shirt)
     build_hat(body, eye_z)
     build_scarf(shirt)
+    trousers = bpy.data.objects["Trousers"]
+    build_patches(trousers)
+    build_riding_boots(trousers)

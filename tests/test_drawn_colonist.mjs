@@ -34,10 +34,14 @@ test("the drawn figure wears every outfit the Me page offers, if its model has t
   assert.equal(drawnFits({ gender: "male", style: "short", top: "overshirt", trousers: "trail" }), true);
   assert.equal(drawnFits({ gender: "female" }), true);
   for (const style of STYLES) assert.equal(drawnFits({ style }), true, style);
-  const full = { pieces: new Set(["Vest", "Hat", "Scarf"]) }, older = { pieces: new Set() };
-  for (const look of [{ cosmetic: "hat" }, { cosmetic: "scarf" }, { cosmetic: "glowmoth" }, { top: "work-vest", cosmetic: "hat" }]) {
+  const full = { pieces: new Set(["Vest", "Hat", "Scarf", "Patches", "Riding", "Laces"]) }, older = { pieces: new Set() };
+  for (const look of [{ cosmetic: "hat" }, { cosmetic: "scarf" }, { cosmetic: "glowmoth" }, { top: "work-vest", cosmetic: "hat" },
+    { trousers: "patched" }, { boots: "riding" }, { trousers: "patched", boots: "riding" }]) {
     assert.equal(drawnFits(look, full), true, JSON.stringify(look));
   }
+  assert.equal(drawnFits({ boots: "riding" }, older), false, "a model without riding boots keeps the classic figure for them");
+  assert.equal(drawnFits({ trousers: "patched" }, older), false);
+  assert.equal(drawnFits({ boots: "lace-up" }, older), true, "lace-ups need no piece of their own");
   assert.equal(drawnFits({ cosmetic: "hat" }, older), false, "a model without the hat keeps the classic figure for it");
   assert.equal(drawnFits({ top: "work-vest" }, older), false);
   assert.equal(drawnFits({ cosmetic: "glowmoth" }, older), true, "the glowmoth flies alongside any figure");
@@ -59,7 +63,7 @@ for (const gender of ["male", "female"]) {
     }
     for (const bone of ["Hips", "Spine", "Chest", "Neck", "Head"]) assert.ok(names.has(bone), bone);
     for (const style of STYLES) assert.ok(names.has(`Hair_${style}`), `Hair_${style}`);
-    for (const piece of ["Vest", "Hat", "Scarf"]) assert.ok(names.has(piece), piece);
+    for (const piece of ["Vest", "Hat", "Scarf", "Patches", "Riding", "Laces"]) assert.ok(names.has(piece), piece);
     const rig = json.nodes.find((n) => n.extras?.hand_L);
     assert.equal(rig?.extras.hand_L.length, 6);
     assert.equal(rig.extras.face_far.length, 13);
@@ -70,12 +74,13 @@ for (const gender of ["male", "female"]) {
     for (const k of ["build", "shoulders"]) assert.ok(keys("Shirt").includes(k), `shirt ${k}`);
     for (const k of ["nose", "nose_width", "eyes", "brow_height"]) assert.ok(keys("Body").includes(k), `face ${k}`);
     for (const k of BROWS) assert.ok(keys("Brows").includes(`brows_${k}`), `brows ${k}`);
-    for (const k of ["build", "hips"]) assert.ok(keys("Trousers").includes(k), `trousers ${k}`);
+    for (const k of ["build", "hips", "riding"]) assert.ok(keys("Trousers").includes(k), `trousers ${k}`);
+    for (const k of ["build", "hips"]) assert.ok(keys("Riding").includes(k), `riding boots ${k}`);
     for (const style of STYLES.filter((s) => s !== "shaved")) assert.ok(keys(`Hair_${style}`).includes("hat"), `${style} under the hat`);
     // long hair lies over the snug scarf on both bodies (shorter styles clear it, so need no shape)
     assert.ok(keys("Hair_long").includes("scarf"), "long hair over the scarf");
     // 5.8 MB with the hairstyles and sliders; the vest, hat and scarf (and the hair's room for
-    // them) added about 0.4 MB
+    // them) added about 0.4 MB, the knee patches and riding boots (and the trousers' tuck) 0.25 MB
     assert.ok(data.length < 6.5e6, `${(data.length / 1e6).toFixed(1)} MB is a lot to send to every tablet`);
   });
 }
@@ -367,6 +372,44 @@ test("the vest, the hat and the scarf show when chosen, and the hair makes room 
     assert.deepEqual(["Vest", "Hat", "Scarf"].map(shown), [false, false, true], `${gender}: the scarf`);
     assert.deepEqual([hair("hat"), hair("scarf")], [0, 1], "the hair lies over the scarf");
     assert.equal(colour("Scarf"), "36426c");
+    P.dispose();
+  }
+});
+
+test("patched trousers show their knee patches, and riding boots their shafts with the trousers tucked in", async () => {
+  for (const gender of ["male", "female"]) {
+    await loadModel(gender);
+    const P = makeDrawnColonist({ gender });
+    const shown = (name) => {
+      let on = false;
+      P.root.getObjectByName(name).traverse((o) => { if (o.isMesh) on ||= o.visible; });
+      return on;
+    };
+    const colour = (part) => {
+      let c = null;
+      P.root.traverse((o) => { if (o.isMesh && o.userData.part === part) c = o.material.color.getHexString(); });
+      return c;
+    };
+    const tucked = () => {
+      let v = null;
+      P.root.getObjectByName("Trousers").traverse((o) => {
+        if (o.isMesh && o.morphTargetDictionary && "riding" in o.morphTargetDictionary) v = o.morphTargetInfluences[o.morphTargetDictionary.riding];
+      });
+      return v;
+    };
+    assert.deepEqual(["Patches", "Riding", "Laces"].map(shown), [false, false, true], `${gender}: work trousers and lace-ups`);
+    assert.equal(tucked(), 0);
+    P.setLook({ gender, trousers: "patched" });
+    assert.deepEqual(["Patches", "Riding", "Laces"].map(shown), [true, false, true], `${gender}: patched`);
+    assert.equal(colour("Patch"), "657270");
+    assert.equal(colour("Trousers"), "555c54");
+    P.setLook({ gender, trousers: "patched", boots: "riding" });
+    assert.deepEqual(["Patches", "Riding", "Laces"].map(shown), [true, true, false], `${gender}: riding boots hide the laces`);
+    assert.equal(tucked(), 1, "the trouser legs tuck into the boots");
+    assert.equal(colour("Boots"), "57412f");
+    P.setLook({ gender, trousers: "trail" });
+    assert.deepEqual(["Patches", "Riding", "Laces"].map(shown), [false, false, true], `${gender}: back to lace-ups`);
+    assert.equal(tucked(), 0);
     P.dispose();
   }
 });

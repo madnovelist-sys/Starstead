@@ -202,7 +202,7 @@ function finishMaterial(material, finish, face = null, smallFace = null) {
 }
 
 // the drawn colonist's fabrics (the rest, brass, boots and the hatband's leather, are "detail")
-const CLOTH = new Set(["Shirt", "Trim", "Trousers", "Undershirt", "Sleeves", "Collar", "Cuff", "VestShirt", "Felt", "Scarf", "ScarfStripe"]);
+const CLOTH = new Set(["Shirt", "Trim", "Trousers", "Undershirt", "Sleeves", "Collar", "Cuff", "VestShirt", "Felt", "Scarf", "ScarfStripe", "Patch"]);
 
 export function colonistPaint(part, color, frame, style, small = false) {
   const finish = part === "Skin" ? "skin"
