@@ -414,31 +414,54 @@ def build_hat(body, eye_z):
 
 # ------------------------------------------------------------------ the scarf
 
-WRAP_R = 0.016       # the wrap's half-thickness, out from the neck,
+WRAP_R = 0.013       # the wrap's half-thickness, out from the neck,
 WRAP_H = 0.020       #   and its half-height
 WRAP_DIP = 0.012     # it sits this much lower in front
+WRAP_UP = 0.022      # its middle is this far above the shirt's neckline, near the collar's top edge,
+                     #   so it covers the collar and wraps the neck above it
+HUG = 0.0015         # how far the inside of the wrap stays off the collar and neck under it
+PULL = 2.0           # how steeply the cloth comes in from the collar's top edge to the neck
+SINK = 0.006         # how much wider than at its middle the wrap may get low down, before it rests
+                     #   on the shoulders instead (and its lower edge sinks into them a little)
+ROWS = 9             # heights the inside of the wrap is measured at, bottom to top
 KNOT_AT = 0.42       # the knot's angle round from the front, toward +X (the figure's left)
 TAIL_W = 0.042       # the tails' width
+UNDER = ("Body", "Collar", "Shirt", "Undershirt", "Placket")   # what the wrap lies on
 
 
 class Scarf:
     """The wrap's shape: the axis (cx, cy), the wrap's half-thickness and half-height, and for N
-    directions round the neck its centre line's distance and height."""
+    directions round the neck the height of its middle and, at ROWS heights from its bottom to its
+    top, how far its inside is from the axis. Its cross-section is an oval whose inner side lies
+    on the neck and collar."""
 
     def __init__(self, spec):
         self.cx, self.cy, self.rr, self.rz = spec[:4]
-        self.rp = list(spec[4:4 + N])
-        self.zc = list(spec[4 + N:4 + 2 * N])
+        self.zc = list(spec[4:4 + N])
+        self.rin = [list(spec[4 + N + k * N:4 + N + (k + 1) * N]) for k in range(ROWS)]
 
     def spec(self):
-        return [self.cx, self.cy, self.rr, self.rz] + self.rp + self.zc
+        return [self.cx, self.cy, self.rr, self.rz] + self.zc + [r for row in self.rin for r in row]
 
-    def centre(self, a):
-        return sample(self.rp, a), sample(self.zc, a)
+    def middle(self, a):
+        return sample(self.zc, a)
+
+    def inner(self, a, z):
+        """How far the inside of the wrap is from the axis at height z (held at its top and bottom)."""
+        s = max(-1.0, min(1.0, (z - self.middle(a)) / self.rz))
+        f = (s + 1) / 2 * (ROWS - 1)
+        k = min(int(f), ROWS - 2)
+        u = f - k
+        return sample(self.rin[k], a) * (1 - u) + sample(self.rin[k + 1], a) * u
 
     def at(self, a, r, z):
         d = around(a)
         return Vector((self.cx + d.x * r, self.cy + d.y * r, z))
+
+    def ring(self, a, phi, fold=1.0):
+        """The point at angle phi round the wrap's cross-section (0 outward, pi/2 up) in direction a."""
+        z = self.middle(a) + self.rz * math.sin(phi)
+        return self.at(a, self.inner(a, z) + self.rr * fold * (1 + math.cos(phi)), z)
 
     def lift(self, p, clear=0.004, reach=0.025):
         """Where a point of hair goes so it lies over the wrap, `clear` off it; the lift eases
@@ -447,11 +470,11 @@ class Scarf:
         dx, dy = x - self.cx, y - self.cy
         r = math.hypot(dx, dy)
         a = angle_of(dx, dy)
-        rp, zc = self.centre(a)
-        s = (z - zc) / (self.rz + reach)
-        if abs(s) >= 1 or r < rp - self.rr - 0.03:
+        s = (z - self.middle(a)) / (self.rz + reach)
+        base = self.inner(a, z) + self.rr
+        if abs(s) >= 1 or r < base - self.rr - 0.03:
             return Vector(p)
-        need = rp + (self.rr + clear) * math.sqrt(1 - s * s)
+        need = base + (self.rr + clear) * math.sqrt(1 - s * s)
         return self.at(a, max(r, need), z)
 
 
@@ -459,33 +482,47 @@ def build_scarf(shirt):
     neck = max(K.boundary_loops(shirt), key=lambda l: sum(p.z for p in l) / len(l))
     centre = sum(neck, Vector()) / len(neck)
     cx, cy = centre.x, centre.y
+    deps = bpy.context.evaluated_depsgraph_get()
+    under = [BVHTree.FromObject(bpy.data.objects[n], deps) for n in UNDER if n in bpy.data.objects]
 
-    def neck_reach(a):
-        """How far the collar's foot is from the axis in direction a (from the shirt's neck)."""
-        best, rb = None, 0.0
-        for p in neck:
-            pa = angle_of(p.x - cx, p.y - cy)
-            d = abs((pa - a + math.pi) % TAU - math.pi)
-            if best is None or d < best:
-                best, rb = d, math.hypot(p.x - cx, p.y - cy)
-        return rb
+    def surface(a, z):
+        """How far out from the axis the outermost of the neck, collar and shirt is, in direction a at height z."""
+        d = around(a)
+        far = Vector((cx, cy, z)) + d * 0.3
+        best = 0.0
+        for tree in under:
+            hit = tree.ray_cast(far, -d, 0.3)
+            if hit[0]:
+                best = max(best, math.hypot(hit[0].x - cx, hit[0].y - cy))
+        return best
 
-    rp, zc = [], []
+    zc, rows = [], [[] for _ in range(ROWS)]
     for i in range(N):
         a = TAU * i / N
-        rp.append(neck_reach(a) + 0.007 + WRAP_R)
-        zc.append(centre.z + 0.010 - WRAP_DIP * max(0.0, math.cos(a)) ** 1.5)
-    scarf = Scarf([cx, cy, WRAP_R, WRAP_H] + rp + zc)
-    # the wrap: a thick, soft tube round the neck, a little fuller where the cloth overlaps
-    sides = 10
+        mid = centre.z + WRAP_UP - WRAP_DIP * max(0.0, math.cos(a)) ** 1.5
+        zc.append(mid)
+        # what the wrap lies on, from its bottom to a little above its top
+        steps = int((2 * WRAP_H + 0.010) / 0.002) + 1
+        feel = [(mid - WRAP_H + 0.002 * j, surface(a, mid - WRAP_H + 0.002 * j)) for j in range(steps)]
+
+        def inside(z):
+            # the cloth can't cut into what it lies on, and comes in only so steeply above an edge
+            return max(r - PULL * abs(z - zz) for zz, r in feel) + HUG
+
+        at_mid = inside(mid)
+        for k in range(ROWS):
+            z = mid + WRAP_H * (2 * k / (ROWS - 1) - 1)
+            r = inside(z)
+            rows[k].append(min(r, at_mid + SINK) if z < mid else r)
+    scarf = Scarf([cx, cy, WRAP_R, WRAP_H] + zc + [r for row in rows for r in row])
+    # the wrap: a thick, soft band round the neck, a little fuller where the cloth overlaps
+    sides = 12
     verts = []
     for i in range(AROUND):
         a = TAU * i / AROUND
-        r0, z0 = scarf.centre(a)
         fold = 1 + 0.10 * math.sin(2 * a + 0.6)
         for s in range(sides):
-            phi = TAU * s / sides
-            verts.append(scarf.at(a, r0 + WRAP_R * fold * math.cos(phi), z0 + WRAP_H * math.sin(phi)))
+            verts.append(scarf.ring(a, TAU * s / sides, fold))
     faces = []
     for i in range(AROUND):
         i2 = (i + 1) % AROUND
@@ -494,8 +531,8 @@ def build_scarf(shirt):
             faces.append((i * sides + s, i * sides + s2, i2 * sides + s2, i2 * sides + s))
     mesh_object("Scarf wrap", verts, faces, ["Scarf"])
     # the knot, at the front a little to one side
-    r0, z0 = scarf.centre(KNOT_AT)
-    knot_at = scarf.at(KNOT_AT, r0 + WRAP_R * 0.9, z0 - 0.006)
+    z0 = scarf.middle(KNOT_AT) - 0.006
+    knot_at = scarf.at(KNOT_AT, scarf.inner(KNOT_AT, z0) + WRAP_R * 1.9, z0)
     bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=8, radius=1, location=knot_at)
     knot = bpy.context.active_object
     knot.name = "Scarf knot"
@@ -505,14 +542,13 @@ def build_scarf(shirt):
     for poly in knot.data.polygons:
         poly.use_smooth = True
     # two tails from under the knot down the chest, the shorter one over the longer
-    deps = bpy.context.evaluated_depsgraph_get()
     tree = BVHTree.FromObject(shirt, deps)
     for name, x0, x1, length, lift in (("Scarf tail 1", knot_at.x + 0.004, knot_at.x + 0.022, 0.20, 0.013),
                                        ("Scarf tail 2", knot_at.x - 0.010, knot_at.x - 0.024, 0.155, 0.019)):
-        rows, cols = 16, 3
+        rows_, cols = 16, 3
         verts, index, mats = [], {}, []
-        for j in range(rows + 1):
-            t = j / rows
+        for j in range(rows_ + 1):
+            t = j / rows_
             z = knot_at.z - 0.006 - length * t
             xc = x0 + (x1 - x0) * t * t
             w = TAIL_W * (0.80 + 0.20 * min(1.0, t * 3)) / 2
@@ -523,8 +559,8 @@ def build_scarf(shirt):
                     index[(i, j)] = len(verts)
                     verts.append(hit[0] + hit[1] * (lift + 0.004 * (1 - t)))
         faces = []
-        for j in range(rows):
-            t = (j + 0.5) / rows
+        for j in range(rows_):
+            t = (j + 0.5) / rows_
             stripe = 0.80 < t < 0.85 or 0.90 < t < 0.95
             for i in range(cols):
                 quad = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
@@ -533,7 +569,8 @@ def build_scarf(shirt):
                     mats.append(1 if stripe else 0)
         mesh_object(name, verts, faces, ["Scarf", "ScarfStripe"], mats, thickness=0.004)
     bpy.context.scene["outfit_scarf"] = scarf.spec()
-    print(f"  scarf: wrap {min(rp):.3f}..{max(rp):.3f} from the neck's axis, knot at {tuple(round(v, 3) for v in knot_at)}")
+    mids = [r for r in rows[ROWS // 2]]
+    print(f"  scarf: inside of the wrap {min(mids):.3f}..{max(mids):.3f} from the neck's axis, knot at {tuple(round(v, 3) for v in knot_at)}")
     return scarf
 
 

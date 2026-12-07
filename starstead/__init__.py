@@ -1,3 +1,3 @@
 """Starstead: a household productivity sandbox RPG."""
 
-VERSION = "1.0-alpha.35"
+VERSION = "1.0-alpha.36"

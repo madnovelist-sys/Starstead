@@ -1,4 +1,6 @@
-# Starstead 1.0 (alpha 35) · Hand-drawn
+# Starstead 1.0 (alpha 36) · Hand-drawn
+
+**New in alpha 36 (a snug scarf).** The Starlight scarf now wraps snugly around the neck, covering the collar, instead of sitting loose on the shoulders. It's a little slimmer, and long hair still falls over it.
 
 **New in alpha 35 (try it on).** In **Me → Earned extras**, press **Try on** to see the Starlight scarf or the Wayfarer hat on your colonist before you've earned it. It's only in the preview: to keep it, finish the extra-credit tasks it needs. Press **Take off**, or leave the page, to put it back.
 

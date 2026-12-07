@@ -72,7 +72,8 @@ for (const gender of ["male", "female"]) {
     for (const k of BROWS) assert.ok(keys("Brows").includes(`brows_${k}`), `brows ${k}`);
     for (const k of ["build", "hips"]) assert.ok(keys("Trousers").includes(k), `trousers ${k}`);
     for (const style of STYLES.filter((s) => s !== "shaved")) assert.ok(keys(`Hair_${style}`).includes("hat"), `${style} under the hat`);
-    for (const style of ["long", "wavy"]) assert.ok(keys(`Hair_${style}`).includes("scarf"), `${style} over the scarf`);
+    // long hair lies over the snug scarf on both bodies (shorter styles clear it, so need no shape)
+    assert.ok(keys("Hair_long").includes("scarf"), "long hair over the scarf");
     // 5.8 MB with the hairstyles and sliders; the vest, hat and scarf (and the hair's room for
     // them) added about 0.4 MB
     assert.ok(data.length < 6.5e6, `${(data.length / 1e6).toFixed(1)} MB is a lot to send to every tablet`);
