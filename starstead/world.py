@@ -1015,7 +1015,7 @@ def _creature_event(st, w, scene, ev):
                 "canBond": c["owner"] is None and r["trust"] >= C.TRUST_BOND and r["hand"] >= C.BOND_HAND_FEEDS}
     if kind == "startled":
         pr = st.presence.get(by)
-        if not pr or pr["scene"] != scene:
+        if c["owner"] is not None or not pr or pr["scene"] != scene or not pr.get("moving") or pr.get("slow") is not False:
             return None
         p = player(st, by)
         r = _rel(p, cid)

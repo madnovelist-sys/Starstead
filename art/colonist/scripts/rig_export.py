@@ -262,6 +262,8 @@ def smoothstep(x, a, b):
 
 FACE_ROLES = ("Body", "Eyes", "Brows", "Mouth", *HAIR_ROLES)
 FACE_SLIDERS = ("face_width", "face_length", "jaw", "nose", "nose_width", "eyes", "brow_height")
+MOUTH_SLIDERS = ("mouth_shape", "lip_thickness")
+EAR_SLIDERS = ("ear_position", "ear_shape", "ear_size")
 BODY_SLIDERS = ("build", "shoulders", "hips")
 
 
@@ -281,6 +283,17 @@ def add_face_shapes(joined):
     bco = co(body)
     nose = sorted({v for p in body.data.polygons if sets[p.index] == 45 for v in p.vertices})
     tip = bco[nose][np.argmin(bco[nose][:, 1])]
+    mouth = co(joined["Mouth"])
+    mouth_width = np.abs(mouth[:, 0]).max()
+    mouth_y = (mouth[:, 1].min() + mouth[:, 1].max()) / 2
+    mouth_z = mouth[np.abs(mouth[:, 0]) < mouth_width * 0.25, 2].mean()
+    ear_indices = sorted({v for p in body.data.polygons if sets[p.index] == 29 for v in p.vertices})
+    ear = bco[ear_indices]
+    ear = ear[ear[:, 0] > 0]
+    ear_min, ear_max = ear.min(axis=0), ear.max(axis=0)
+    _, ear_y, ear_z = (ear_min + ear_max) * 0.5
+    ear_root = np.quantile(ear[:, 0], 0.10)
+    ear_depth, ear_height = (ear_max - ear_min)[1:] * 0.5
     print(f"  face landmarks: eyes at z {eye_z:.3f}, nose tip {tip.round(3)}")
 
     def gauss(p, centre, sx, sy, sz):
@@ -314,6 +327,37 @@ def add_face_shapes(joined):
         elif name == "brow_height":             # the brow ridge and brows lift
             g = np.exp(-((z - (eye_z + 0.042 * k)) ** 2) / (2 * (0.014 * k) ** 2))
             d[:, 2] = 0.005 * k * g * (1 - smoothstep(np.abs(x), 0.06 * k, 0.085 * k)) * smoothstep(-y, 0.03 * k, 0.07 * k)
+        elif name in MOUTH_SLIDERS:
+            # Apply the same local deformation to the lip line and the skin under it.
+            # Fade toward the cheek and through the depth of the head.
+            across = np.abs(x) / mouth_width
+            height = z - mouth_z
+            near_mouth = 1 - smoothstep(across, 1.0, 1.65)
+            near_mouth *= smoothstep(mouth_y - y, -0.035 * k, -0.010 * k)
+            if name == "mouth_shape":
+                corners = smoothstep(across, 0.22, 1.0)
+                d[:, 2] = 0.0065 * k * corners * near_mouth * (1 - smoothstep(np.abs(height), 0.006 * k, 0.023 * k))
+            else:
+                lips = np.exp(-(height / (0.012 * k)) ** 2) * near_mouth * (1 - smoothstep(across, 0.58, 1.05))
+                d[:, 2] = 0.62 * height * lips
+                d[:, 1] = -0.0036 * k * lips
+        elif name in EAR_SLIDERS:
+            across = np.abs(x)
+            # Fade into the temple and behind the ear so the pinna stays attached.
+            weight = smoothstep(across, ear_root - 0.014 * k, ear_root + 0.013 * k)
+            weight *= 1 - smoothstep(np.abs(y - ear_y), ear_depth, ear_depth + 0.018 * k)
+            weight *= 1 - smoothstep(np.abs(z - ear_z), ear_height, ear_height + 0.018 * k)
+            if name == "ear_position":
+                d[:, 2] = 0.014 * k * weight
+            elif name == "ear_shape":
+                rim = weight * smoothstep(z, ear_z, ear_max[2])
+                d[:, 0] = np.sign(x) * 0.006 * k * rim
+                d[:, 1] = 0.005 * k * rim
+                d[:, 2] = 0.009 * k * rim
+            else:
+                d[:, 0] = 0.26 * np.sign(x) * (across - ear_root) * weight
+                d[:, 1] = 0.26 * (y - ear_y) * weight
+                d[:, 2] = 0.26 * (z - ear_z) * weight
         return d
 
     for role in FACE_ROLES:
@@ -321,7 +365,12 @@ def add_face_shapes(joined):
             continue
         obj = joined[role]
         p = co(obj)
-        add_keys(obj, {name: field(name, p) for name in FACE_SLIDERS})
+        sliders = FACE_SLIDERS
+        if role in ("Body", "Mouth"):
+            sliders += MOUTH_SLIDERS
+        if role == "Body" or role in HAIR_ROLES:
+            sliders += EAR_SLIDERS
+        add_keys(obj, {name: field(name, p) for name in sliders})
     return eye_z
 
 

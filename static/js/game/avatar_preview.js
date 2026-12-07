@@ -1,5 +1,4 @@
-// The colonist on the Me page and in the little portraits: the same 3D figure that walks
-// the valley, drawn by the same ink-and-cel pass, standing on cream paper like a model sheet.
+// The player figure used for both the rotatable Me preview and the little painted portraits.
 import * as THREE from "../vendor/three.min.js";
 import { InkPass } from "./ink.js";
 import { EYE_Y, makeColonist, onDrawnColonistReady } from "./drawn_colonist.js";
@@ -30,15 +29,21 @@ class Stage {
     this.ink.setSize(w * this.dpr, h * this.dpr, 4);
     const U = this.ink.mat.uniforms;
     U.inkFadeNear.value = 1e5; U.inkFadeFar.value = 2e5;
-    U.exposure.value = 1.04;
-    this.scene.background = backdropFor(PAPER, U.exposure.value);
+    U.exposure.value = 1.02;
+    U.inkAmt.value = 0.83;
+    U.foldAmt.value = 0.49;
+    U.wobbleAmt.value = 0.35;
+    U.paperAmt.value = 0.19;
+    U.ink.value.set("#3b251e");
+    this.paper = backdropFor(PAPER, U.exposure.value);
+    this.bustPaper = backdropFor("#4a2a1c", U.exposure.value);
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 1200);
-    const hemi = new THREE.HemisphereLight("#f2eadc", "#a89478", 0.95);
-    const sun = new THREE.DirectionalLight("#fff0d2", 2.0);
-    sun.position.set(-60, 140, 120); sun.castShadow = true;
-    sun.shadow.mapSize.set(1024, 1024);
+    const hemi = new THREE.HemisphereLight("#f1decf", "#a38b82", 0.78);
+    const sun = new THREE.DirectionalLight("#ffebd4", 2.1);
+    sun.position.set(-119, 127, 78); sun.target.position.y = 57; sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
     Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 90, bottom: -20, near: 10, far: 400 });
-    sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.4; sun.shadow.radius = 1.2;
+    sun.shadow.bias = -0.00035; sun.shadow.normalBias = 0.26; sun.shadow.radius = 2;
     this.scene.add(hemi, sun, sun.target);
     const floor = new THREE.Mesh(new THREE.CircleGeometry(40, 40), new THREE.ShadowMaterial({ opacity: 0.22 }));
     floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true;
@@ -61,12 +66,15 @@ class Stage {
     const cam = this.camera;
     cam.top = span / 2; cam.bottom = -span / 2; cam.left = -span / 2 * aspect; cam.right = span / 2 * aspect;
     // a little above eye level, the way the valley sees you
-    const pitch = 0.16;
+    const pitch = head ? 0.035 : 0.13;
     cam.position.set(0, cy + Math.sin(pitch) * 400, Math.cos(pitch) * 400);
     cam.lookAt(0, cy, 0);
     cam.updateProjectionMatrix();
     // line thresholds are in world units: scale them to how fine this view is
-    this.ink.mat.uniforms.depthScale.value = Math.max(0.03, (span / (this.h * this.dpr)) / 0.5);
+    const uniforms = this.ink.mat.uniforms;
+    uniforms.depthScale.value = Math.max(0.045, span / (this.h * this.dpr) / 0.5);
+    uniforms.bust.value = head ? 1 : 0;
+    this.scene.background = head ? this.bustPaper : this.paper;
     this.ink.render(this.scene, cam, 0);
   }
 }
@@ -80,7 +88,7 @@ export class AvatarPreview {
   }
 
   draw(look, angle, closeup) {
-    this.stage.render(look, angle * Math.PI / 180, closeup ? [64.5, 24, true] : [37, 92]);
+    this.stage.render(look, angle * Math.PI / 180, closeup ? [62.9, 32, true] : [37, 92]);
   }
 }
 
@@ -97,7 +105,7 @@ export function paintPortrait(canvas, look) {
   if (!img) {
     try { PORTRAITS ||= new Stage(192, 192); }
     catch { return false; }
-    PORTRAITS.render(look, -0.38, [61, 26, true]);
+    PORTRAITS.render(look, -0.58, [62.6, 31, true]);
     img = document.createElement("canvas");
     img.width = img.height = 192;
     img.getContext("2d").drawImage(PORTRAITS.canvas, 0, 0, 192, 192);

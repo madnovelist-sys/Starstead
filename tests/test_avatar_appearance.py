@@ -19,6 +19,21 @@ class AvatarAppearanceTests(unittest.TestCase):
         for key, value in look.items():
             self.assertEqual(entered[key], value)
 
+    def test_makeup_and_facial_hair_presets_reach_other_players(self):
+        self.h.add("Ada")
+        defaults = self.h.state("Ada")["me"]["player"]["appearance"]
+        self.assertEqual((defaults["makeup"], defaults["facial_hair"]), ("none", "none"))
+        self.h.act("Ada", "appearance", gender="female", makeup="berry")
+        self.h.act("Ada", "appearance", gender="male", facial_hair="short-beard")
+        self.h.act("Ada", "appearance", makeup="unknown", facial_hair="unknown")
+        self.h.st.__dict__["_players"] = {}
+        self.h.act("Ada", "play_start")
+        look = self.h.act("Pete", "play_start")["enter"]["live"]["others"][0]["appearance"]
+        self.assertEqual((look["makeup"], look["facial_hair"]), ("berry", "short-beard"))
+        self.h.act("Ada", "appearance", gender="female", makeup="none")
+        look = self.h.state("Ada")["me"]["player"]["appearance"]
+        self.assertEqual((look["makeup"], look["facial_hair"]), ("none", "short-beard"))
+
     def test_old_players_get_a_complete_outfit_and_blank_choices_cannot_remove_it(self):
         st = self.h.st
         old = {"skin": "#94613f", "hair": "#2b211c", "jacket": "#6f8f5c", "style": "bun", "cosmetic": ""}
@@ -79,6 +94,30 @@ class AvatarAppearanceTests(unittest.TestCase):
         st.__dict__["_players"] = {}
         look = self.h.state("Pete")["me"]["player"]["appearance"]
         self.assertEqual((look["gender"], look["style"], look["face_width"]), ("male", "side-part", 63))
+
+    def test_mouth_and_ear_sliders_default_to_neutral_and_reach_other_players(self):
+        labels = {"mouth_shape": "Mouth shape", "lip_thickness": "Lip thickness",
+                  "ear_position": "Ear position", "ear_shape": "Ear shape", "ear_size": "Ear size"}
+        st = self.h.st
+        with st.tx():
+            player = W.player(st, self.member)
+            for key in labels:
+                player["appearance"].pop(key, None)
+            W.save_player(st, self.member, player)
+        st.__dict__["_players"] = {}
+        state = self.h.state("Pete")
+        for key, label in labels.items():
+            self.assertEqual(state["appearanceSliders"][key], label)
+        look = state["me"]["player"]["appearance"]
+        self.assertEqual([look[key] for key in labels], [50] * 5)
+        self.h.add("Ada")
+        wanted = dict(mouth_shape=0, lip_thickness=100, ear_position=84, ear_shape=17, ear_size=64)
+        self.h.act("Pete", "appearance", **wanted)
+        self.h.act("Pete", "appearance", mouth_shape=-1, lip_thickness=True, ear_position=101, ear_shape="25", ear_size=None)
+        st.__dict__["_players"] = {}
+        self.h.act("Pete", "play_start")
+        look = self.h.act("Ada", "play_start")["enter"]["live"]["others"][0]["appearance"]
+        self.assertEqual({key: look[key] for key in labels}, wanted)
 
     def test_eyes_brows_nose_width_and_bald_are_saved_and_older_looks_get_the_usual_ones(self):
         st = self.h.st

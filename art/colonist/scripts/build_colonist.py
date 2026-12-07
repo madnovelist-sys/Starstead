@@ -188,6 +188,24 @@ def slim_torso(body, amount):
     me.update()
 
 
+def relax_male_torso(body):
+    """Soften the lower-back hollow and bring the front of the rib cage over the waist."""
+    me = body.data
+    co = np.empty((len(me.vertices), 3))
+    me.vertices.foreach_get("co", co.ravel())
+    x, y, z = co.T
+    # The model faces -Y. Blend toward the sides so the arm joints and sleeves
+    # keep their original fit. Both height masks fade out before the collar.
+    torso = 1 - smoothstep(np.abs(x), 0.125, 0.21)
+    lumbar = smoothstep(z, 0.82, 1.04) * (1 - smoothstep(z, 1.08, 1.29))
+    ribs = smoothstep(z, 0.88, 1.17) * (1 - smoothstep(z, 1.30, 1.43))
+    back = smoothstep(y, -0.012, 0.062)
+    front = 1 - smoothstep(y, -0.085, -0.005)
+    y += torso * (0.036 * lumbar * back + 0.033 * ribs * front)
+    me.vertices.foreach_set("co", co.ravel())
+    me.update()
+
+
 # Each finger's segments, knuckle to tip, as base-mesh face sets; 273 is the palm, 359 the thumb's root.
 FINGERS = {
     "index": (278, 283, 282), "middle": (277, 279, 272), "ring": (280, 274, 275),
@@ -360,6 +378,38 @@ def shrink_ears(body, amount):
     me.update()
 
 
+def shape_face(body):
+    """Bring the lids and eyeballs together and give the lower face a clearer jaw plane."""
+    bpy.context.view_layer.update()
+    eyes = [(eye, eye.matrix_world.copy()) for eye in body.children]
+    head = body.matrix_world.copy()
+    k = B.head_ratio()
+
+    def deform(points):
+        x, y, z = points.T.copy()
+        for _, transform in eyes:
+            cx, cy, cz = transform.translation
+            radius = np.hypot((x - cx) / 1.12, z - cz)
+            socket = (1 - smoothstep(radius, 0.027 * k, 0.051 * k))
+            socket *= smoothstep(cy - y, -0.028 * k, -0.012 * k)
+            socket *= smoothstep(x * np.sign(cx), 0.004 * k, 0.019 * k)
+            points[:, 2] -= (z - cz) * socket * 0.34
+            points[:, 1] += 0.0016 * k * socket
+        # The widening stops above the jaw and blends back through the sides of the head.
+        jaw = smoothstep(z, B.built(1.465), B.built(1.502)) * (1 - smoothstep(z, B.built(1.524), B.built(1.565)))
+        points[:, 0] += x * 0.075 * jaw * smoothstep(-y, 0.005, 0.061)
+        return points
+
+    for obj, transform in [(body, head), *eyes]:
+        mesh = obj.data
+        local = np.array([v.co[:] for v in mesh.vertices])
+        axes = np.array(transform.to_3x3())
+        origin = np.array(transform.translation)
+        shaped = (deform(local @ axes.T + origin) - origin) @ np.linalg.inv(axes).T
+        mesh.vertices.foreach_set("co", shaped.ravel())
+        mesh.update()
+
+
 def paint_eyes(body):
     """Sclera, a brown iris and a dark pupil, by angle from the eye's forward axis (-Y)."""
     for eye in body.children:
@@ -371,7 +421,9 @@ def paint_eyes(body):
         for poly in me.polygons:
             d = Vector(poly.center).normalized()
             angle = math.degrees(d.angle(Vector((0, -1, 0))))
-            idx.append(2 if angle < 13 else 1 if angle < 30 else 0)
+            # Leave some sclera around the iris and give the pupil a broader,
+            # round center instead of a small point in a wide field of color.
+            idx.append(2 if angle < 12.2 else 1 if angle < 22.2 else 0)
         me.polygons.foreach_set("material_index", idx)
         for poly in me.polygons:
             poly.use_smooth = True
@@ -419,7 +471,7 @@ MALE_EYE_X = 0.0407 * 0.88     # where his eyes sit across, once the head is sca
 # The eyebrow shapes on the Me page (content.py APPEARANCE_OPTIONS "brows"). For t from the
 # inner end (0) to the tail (1): the height above the eye and the width, in metres.
 def _soft(t):
-    return 0.040 + 0.008 * math.sin(math.pi * min(1.0, t * 1.25)) - 0.006 * t
+    return 0.037 + 0.006 * math.sin(math.pi * min(1.0, t * 1.20)) - 0.005 * t
 
 
 BROW_SHAPES = {
@@ -451,7 +503,7 @@ def add_brows(body, tree, eye_z):
             for i in range(14):
                 t = i / 13
                 rise, width = line(t)
-                pts.append((side * (0.012 + dx + 0.058 * t), eye_z + rise))
+                pts.append((side * (0.012 + dx + 0.058 * t), eye_z + rise - 0.004))
                 widths.append(width * B.brow)
             name = "Brow" if shape == "soft" else f"BrowShape {shape}"
             obj = surface_strip(f"{name}.{'L' if side > 0 else 'R'}", tree, pts, widths, 0.0012, "Brows")
@@ -459,9 +511,9 @@ def add_brows(body, tree, eye_z):
 
 
 def add_mouth(tree, mouth_z):
-    pts = [(x, mouth_z - 0.003 * (1 - (x / 0.022) ** 2)) for x in np.linspace(-0.022, 0.022, 11)]
-    widths = [0.0022 + 0.0016 * (1 - abs(x) / 0.022) for x, _ in pts]
-    surface_strip("Mouth", tree, pts, widths, 0.0006, "Lips", thickness=0.0006)
+    pts = [(x, mouth_z + 0.0008 * math.cos(2.6 * math.pi * x / 0.024)) for x in np.linspace(-0.024, 0.024, 17)]
+    widths = [0.0005 + 0.0032 * (1 - abs(x) / 0.024) for x, _ in pts]
+    surface_strip("Mouth", tree, pts, widths, 0.0011, "Lips", thickness=0.0004)
 
 
 # ------------------------------------------------------------------ garments
@@ -882,7 +934,10 @@ def main(out, kind=None):
     relax_hands(body)
     scale_head(body)
     shrink_ears(body, B.ears)
+    shape_face(body)
     slim_torso(body, B.slim)
+    if B.kind == "male":
+        relax_male_torso(body)
     paint_and_puff(body)
     paint_eyes(body)
     tree = head_bvh(body)

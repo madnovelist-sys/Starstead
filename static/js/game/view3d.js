@@ -769,13 +769,16 @@ export class View3D {
     let P = this.entities.people.get(id);
     if (!P) {
       P = makeColonist(data.look);
-      P.setInkDetail?.(false);
       P.root.traverse((o) => { if (o.isMesh) o.userData.pick = null; });
       this.scene.add(P.root);
       this.entities.people.set(id, P);
     }
     P.seen = t;
     P.setLook(data.look);
+    // At about 32 rendered pixels across the head, the sculpted features read clearly.
+    // Use the render resolution so this also follows adaptive graphics quality.
+    const facePixels = 12 * P.root.scale.y * this.dpr * this.g.H / (this.camera.top - this.camera.bottom);
+    P.setInkDetail(P.kind === "drawn" && facePixels >= 32);
     P.setTool(data.tool);
     P.root.position.set(data.x, 0, data.y);
     const yaw = P.root.rotation.y, goal = data.yaw ?? yaw;
@@ -787,7 +790,7 @@ export class View3D {
       reach = P.root.worldToLocal(new THREE.Vector3(data.reach.x, data.reach.h, data.reach.y));
     }
     const longReach = !!(reach && Math.hypot(reach.x - 10, reach.y - 50, reach.z) > 22);
-    P.animate({ moving: data.moving, phase: data.phase, act: data.act, time: data.time, reach, longReach, slow: data.slow });
+    P.animate({ moving: data.moving, phase: data.phase, act: data.act, time: data.time, reach, longReach, slow: data.slow !== false });
     if (longReach) {
       if (!P.pole) { P.pole = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.8, 1, 6), M.mat("#9b7650")); P.pole.castShadow = true; this.scene.add(P.pole); }
       if (P.poleTool !== data.tool) {
