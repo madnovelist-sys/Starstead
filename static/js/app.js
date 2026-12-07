@@ -17,6 +17,9 @@ const dayLabel = (ts) => {
   return d.toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
 };
 const WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+// earned extras the colonist wears, so a locked one can be tried on in the Me page preview
+// (the glowmoth flies alongside in the game, so the preview has nothing to show for it)
+const TRY_ON = new Set(["scarf", "hat"]);
 
 const ICON = {
   today: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
@@ -63,7 +66,7 @@ class App {
   }
 
   setState(state) {
-    if (state.me?.id !== this.state?.me?.id) this.draft = null;
+    if (state.me?.id !== this.state?.me?.id) this.draft = this.tryOn = null;
     this.state = state;
   }
 
@@ -82,7 +85,7 @@ class App {
     }
   }
 
-  go(page) { this.page = page; localStorage.setItem("starstead.page", page); this.render(); window.scrollTo(0, 0); }
+  go(page) { this.page = page; this.tryOn = null; localStorage.setItem("starstead.page", page); this.render(); window.scrollTo(0, 0); }
 
   // ===================================================================== render
   render() {
@@ -140,7 +143,8 @@ class App {
   }
 
   drawAvatar() {
-    const look = this.draft || this.state.me.player.appearance;
+    const saved = this.draft || this.state.me.player.appearance;
+    const look = this.tryOn ? { ...saved, cosmetic: this.tryOn } : saved;
     const angle = this.avatarAngle ?? -22;
     if (this.avatarPreview) this.avatarPreview.draw(look, angle, this.avatarCloseup);
     else D.figure($("#figure"), look, 0, { angle, closeup: this.avatarCloseup });
@@ -578,7 +582,15 @@ class App {
             <fieldset><legend>Face and hair</legend>${sw("hair", "Hair color")}${choice("style", "Hairstyle")}${sw("iris", "Eye color")}${choice("brows", "Eyebrows")}${faceStyle}${faceSliders}</fieldset>
             <fieldset><legend>Clothing</legend>${choice("top", "Top")}${sw("jacket", "Top color")}${choice("trousers", "Trousers")}${choice("boots", "Boots")}</fieldset>
             <fieldset><legend>Earned extras</legend>
-            ${cosmetics.map((c) => { const ok = done >= c.needs; return `<div class="cosmetic"><span class="lock">${ok ? (look.cosmetic === c.id ? "✦" : "○") : "🔒"}</span><div style="flex:1"><b>${esc(c.name)}</b><div class="muted small">${c.needs ? (ok ? "Unlocked by extra chores" : `${c.needs - done} more extra-credit task${c.needs - done === 1 ? "" : "s"} to unlock`) : "Plain and simple"}</div></div>${ok ? `<button class="btn tiny ${look.cosmetic === c.id ? "primary" : ""}" data-look="cosmetic" data-val="${c.id}">${look.cosmetic === c.id ? "Wearing" : "Wear"}</button>` : ""}</div>`; }).join("")}
+            ${cosmetics.map((c) => {
+              const ok = done >= c.needs, left = c.needs - done, tasks = `${left} more extra-credit task${left === 1 ? "" : "s"}`;
+              // a locked piece the colonist wears can be tried on in the preview, but not saved
+              const trying = !ok && this.tryOn === c.id, canTry = !ok && TRY_ON.has(c.id);
+              const note = !c.needs ? "Plain and simple" : ok ? "Unlocked by extra chores" : trying ? `Just trying it on. ${tasks} to keep it.` : `${tasks} to unlock`;
+              const button = ok ? `<button class="btn tiny ${look.cosmetic === c.id ? "primary" : ""}" data-look="cosmetic" data-val="${c.id}">${look.cosmetic === c.id ? "Wearing" : "Wear"}</button>`
+                : canTry ? `<button type="button" class="btn tiny ${trying ? "primary" : ""}" data-try-on="${c.id}" aria-pressed="${trying}">${trying ? "Take off" : "Try on"}</button>` : "";
+              return `<div class="cosmetic"><span class="lock">${ok ? (look.cosmetic === c.id ? "✦" : "○") : "🔒"}</span><div style="flex:1"><b>${esc(c.name)}</b><div class="muted small">${note}</div></div>${button}</div>`;
+            }).join("")}
             </fieldset>
           </div></div></section>
         <div class="stack">
@@ -791,8 +803,14 @@ class App {
       }
       return this.drawAvatar();
     }
+    const tryOn = t.closest("[data-try-on]");
+    if (tryOn) { this.tryOn = this.tryOn === tryOn.dataset.tryOn ? null : tryOn.dataset.tryOn; return this.render(); }
     const lk = t.closest("[data-look]");
-    if (lk && lk.tagName === "BUTTON") { this.setAvatarChoice(lk.dataset.look, lk.dataset.val); return this.render(); }
+    if (lk && lk.tagName === "BUTTON") {
+      if (lk.dataset.look === "cosmetic") this.tryOn = null;
+      this.setAvatarChoice(lk.dataset.look, lk.dataset.val);
+      return this.render();
+    }
     const b = t.closest("[data-act]");
     if (!b) return;
     const id = Number(b.dataset.id);
