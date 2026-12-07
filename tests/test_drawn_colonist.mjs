@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { GLTFLoader } from "../static/js/vendor/loaders/GLTFLoader.js";
-import { Box3, Color, Vector3 } from "../static/js/vendor/three.min.js";
+import { Box3, Color, DoubleSide, Mesh, MeshBasicMaterial, Quaternion, Raycaster, Scene, Vector3 } from "../static/js/vendor/three.min.js";
 import { colonistKind, drawnFits, EYE_Y, heightScale, makeColonist, makeDrawnColonist, useDrawnColonistModel } from "../static/js/game/drawn_colonist.js";
+import { View3D } from "../static/js/game/view3d.js";
 
 const GLB = {
   male: new URL("../static/art/colonist/colonist.glb", import.meta.url),
@@ -76,6 +77,84 @@ test("the drawn colonist stands on the ground at the classic figure's height, ar
   assert.ok(box.max.x - box.min.x < 26, `width ${box.max.x - box.min.x}`);
 });
 
+test("the male jacket has a gently curved back and a chest that sits over the waist", async () => {
+  await loadModel();
+  const P = makeDrawnColonist({});
+  standing(P);
+  const point = new Vector3();
+  let lowerBack = Infinity, upperBack = Infinity, waistFront = -Infinity, chestFront = -Infinity;
+  P.root.traverse((mesh) => {
+    if (!mesh.isSkinnedMesh || !["Shirt", "Trim"].includes(mesh.userData.part)) return;
+    for (let i = 0; i < mesh.geometry.attributes.position.count; i++) {
+      mesh.getVertexPosition(i, point).applyMatrix4(mesh.matrixWorld);
+      if (Math.abs(point.x) > 3) continue;
+      if (point.y >= 42 && point.y <= 45) {
+        lowerBack = Math.min(lowerBack, point.z);
+        waistFront = Math.max(waistFront, point.z);
+      }
+      if (point.y >= 48 && point.y <= 53) {
+        upperBack = Math.min(upperBack, point.z);
+        chestFront = Math.max(chestFront, point.z);
+      }
+    }
+  });
+  assert.ok(Number.isFinite(lowerBack + upperBack + waistFront + chestFront), "both jacket sections have geometry");
+  assert.ok(lowerBack - upperBack < 1.05, `lower back recedes ${lowerBack - upperBack} game units`);
+  assert.ok(chestFront - waistFront < 0.10, `chest projects ${chestFront - waistFront} game units beyond the waist`);
+  P.dispose();
+});
+
+test("mouth shape raises the corners and lip thickness changes fullness independently on both bodies", async () => {
+  for (const gender of ["male", "female"]) {
+    await loadModel(gender);
+    const P = makeDrawnColonist({ gender });
+    const lips = P.faceDetail.find((o) => o.userData.part === "Lips");
+    const pos = lips.geometry.attributes.position;
+    let corner = 0, upper = 0, lower = 0;
+    for (let i = 0; i < pos.count; i++) {
+      if (pos.getX(i) > pos.getX(corner)) corner = i;
+      if (Math.abs(pos.getX(i)) > 0.2) continue;
+      if (Math.abs(pos.getX(upper)) > 0.2 || pos.getY(i) > pos.getY(upper)) upper = i;
+      if (Math.abs(pos.getX(lower)) > 0.2 || pos.getY(i) < pos.getY(lower)) lower = i;
+    }
+    const mouth = (look) => {
+      P.setLook({ gender, ...look });
+      const y = (i) => lips.getVertexPosition(i, new Vector3()).y;
+      return { corner: y(corner), thickness: y(upper) - y(lower) };
+    };
+    const down = mouth({ mouth_shape: 0 }), up = mouth({ mouth_shape: 100 });
+    assert.ok(up.corner - down.corner > 0.25, `${gender} corners move through the slider range`);
+    assert.ok(Math.abs(up.thickness - down.thickness) < 0.02, "shape barely changes fullness in the center");
+    assert.ok(mouth({ lip_thickness: 100 }).thickness - mouth({ lip_thickness: 0 }).thickness > 0.10);
+    const skin = P.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.userData.part === "Skin");
+    assert.ok(skin.morphTargetDictionary.mouth_shape !== undefined && skin.morphTargetDictionary.lip_thickness !== undefined);
+    P.dispose();
+  }
+});
+
+test("ear sliders move, taper and resize the ears on both painted bodies", async () => {
+  for (const gender of ["male", "female"]) {
+    await loadModel(gender);
+    const P = makeDrawnColonist({ gender, style: "bald" });
+    const skin = P.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.userData.part === "Skin");
+    const pos = skin.geometry.attributes.position;
+    let tip = -1, rim = -1;
+    for (let i = 0; i < pos.count; i++) {
+      if (pos.getX(i) < 4 || pos.getY(i) < P.eyeY - 2.7 || pos.getY(i) > P.eyeY + 1.3 || Math.abs(pos.getZ(i)) > 1.45) continue;
+      if (tip < 0 || pos.getY(i) > pos.getY(tip)) tip = i;
+      if (rim < 0 || pos.getX(i) > pos.getX(rim)) rim = i;
+    }
+    const vertex = (index, key, value) => {
+      P.setLook({ gender, style: "bald", [key]: value });
+      return skin.getVertexPosition(index, new Vector3());
+    };
+    assert.ok(vertex(rim, "ear_position", 100).y - vertex(rim, "ear_position", 0).y > 0.60, `${gender} ear position`);
+    assert.ok(vertex(tip, "ear_shape", 100).y - vertex(tip, "ear_shape", 0).y > 0.23, `${gender} upper rim shape`);
+    assert.ok(vertex(rim, "ear_size", 100).x - vertex(rim, "ear_size", 0).x > 0.30, `${gender} ear size`);
+    P.dispose();
+  }
+});
+
 test("the posed skeleton follows the joints, so tools and the cleaning pole sit in the hand", async () => {
   await loadModel();
   const P = makeDrawnColonist({});
@@ -93,6 +172,138 @@ test("the posed skeleton follows the joints, so tools and the cleaning pole sit 
   P.dispose();
 });
 
+test("walking keeps the upper body centered over the hips on both avatar rigs", async () => {
+  for (const gender of ["male", "female"]) await loadModel(gender);
+  for (const look of [{}, { gender: "female" }, { top: "work-vest" }]) {
+    const P = makeColonist(look);
+    const aheadOfHips = () => {
+      P.root.updateMatrixWorld(true);
+      const at = (joints) => joints.reduce((z, j) => z + j.getWorldPosition(new Vector3()).z, 0) / joints.length;
+      return at(P.shoulders) - at(P.hips);
+    };
+    const idle = aheadOfHips();
+    for (let i = 0; i < 32; i++) P.animate({ moving: true, phase: i * 0.19 });
+    for (const phase of [0, Math.PI / 2, Math.PI, 3 * Math.PI / 2]) {
+      P.animate({ moving: true, phase });
+      const setback = idle - aheadOfHips();
+      assert.ok(setback > 0.2 && setback < 0.85, `${P.kind} upper-body setback ${setback} at phase ${phase}`);
+    }
+    for (let i = 0; i < 50; i++) P.animate({ moving: false });
+    assert.ok(Math.abs(aheadOfHips() - idle) < 0.02, "stopping restores the resting pose");
+    P.dispose();
+  }
+});
+
+test("the forward elbow bends more than the trailing elbow in the careful walk", async () => {
+  for (const gender of ["male", "female"]) await loadModel(gender);
+  for (const look of [{}, { gender: "female" }, { top: "work-vest" }]) {
+    const P = makeColonist(look);
+    const pos = (part) => part.getWorldPosition(new Vector3());
+    for (let i = 0; i < 40; i++) P.animate({ moving: true, phase: 0 });
+    for (const [phase, lead, trail] of [[0.25, 1, 0], [Math.PI + 0.25, 0, 1]]) {
+      P.animate({ moving: true, phase });
+      assert.ok(pos(P.hands[lead]).z > pos(P.hands[trail]).z + 4, "hands swing in opposite directions");
+      assert.ok(P.elbows[lead].rotation.x < P.elbows[trail].rotation.x - 0.14, "forward forearm folds and trailing arm relaxes");
+    }
+    P.dispose();
+  }
+});
+
+test("the careful walk turns the shoulders while the gaze stays ahead", async () => {
+  await loadModel();
+  const P = makeColonist({});
+  const direction = () => new Vector3(0, 0, 1).applyQuaternion(P.head.getWorldQuaternion(new Quaternion()));
+  const rest = direction();
+  for (let i = 0; i < 40; i++) P.animate({ moving: true, phase: 0 });
+  for (const [phase, lead, trail] of [[0, 1, 0], [Math.PI, 0, 1]]) {
+    P.animate({ moving: true, phase });
+    const turn = P.shoulders[lead].getWorldPosition(new Vector3()).z - P.shoulders[trail].getWorldPosition(new Vector3()).z;
+    assert.ok(turn > 0.7, "the opposite shoulder follows the forward arm");
+    assert.ok(direction().angleTo(rest) < 0.02, "the head stays steady as the shoulders turn");
+  }
+  P.dispose();
+});
+
+test("the wrist follows the careful arm swing and holds still around a carried tool", async () => {
+  await loadModel();
+  const P = makeColonist({});
+  const pose = { moving: true, phase: 0.55 };
+  for (let i = 0; i < 40; i++) P.animate(pose);
+  const hand = P.root.getObjectByName("Hand_L");
+  const loose = hand.getWorldQuaternion(new Quaternion());
+  P.setTool("broom");
+  P.animate(pose);
+  assert.ok(loose.angleTo(hand.getWorldQuaternion(new Quaternion())) > 0.04);
+  assert.equal(P.hands[1].rotation.x, 0);
+  P.dispose();
+});
+
+test("a flat stance foot stays on the ground and in place as the avatar moves over it", async () => {
+  for (const gender of ["male", "female"]) await loadModel(gender);
+  const cases = [[{}, false, 9.5], [{ gender: "female", height: 100 }, false, 9.5],
+    [{ top: "work-vest" }, false, 9.5], [{ gender: "female", height: 0 }, true, 6.7]];
+  for (const [look, slow, distancePerRadian] of cases) {
+    const P = makeColonist(look);
+    const ankle = P.root.getObjectByName("Foot_R") || P.figure.ankles[0], point = new Vector3();
+    const floor = ankle.getWorldPosition(point).y;
+    let planted;
+    for (let frame = 0; frame < 35; frame++) P.animate({ moving: true, slow, phase: 0.3 });
+    const [start, end] = slow ? [1, 2] : [0.3, 3];
+    for (let phase = start; phase < end; phase += 0.18) {
+      P.root.position.z = phase * distancePerRadian;
+      P.animate({ moving: true, slow, phase });
+      ankle.getWorldPosition(point);
+      planted ??= point.z;
+      assert.ok(Math.abs(point.y - floor) < 0.16, `stance ankle lifted ${point.y - floor} at ${phase}`);
+      assert.ok(Math.abs(point.z - planted) < 0.16, `stance foot slid ${point.z - planted} at ${phase}`);
+    }
+    P.dispose();
+  }
+});
+
+test("the careful walk rolls from a planted heel onto the toes on every rig", async () => {
+  for (const gender of ["male", "female"]) await loadModel(gender);
+  const cases = [[{}, -2.83, -2.77, 7.38], [{ gender: "female" }, -2.61, -1.95, 6.86],
+    [{ top: "work-vest" }, -3.22, -1.5, 4.9]];
+  for (const [look, sole, heel, toe] of cases) {
+    const P = makeColonist(look);
+    const ankle = P.root.getObjectByName("Foot_R") || P.figure.ankles[0];
+    const rest = ankle.getWorldQuaternion(new Quaternion()).invert();
+    const floor = ankle.getWorldPosition(new Vector3()).y + sole;
+    const pitchAt = (phase) => {
+      P.root.position.z = phase * 6.7;
+      P.animate({ moving: true, slow: true, phase });
+      return ankle.getWorldQuaternion(new Quaternion()).multiply(rest);
+    };
+    for (let i = 0; i < 40; i++) pitchAt(0);
+    const flat = 0.25 * 2 * Math.PI;
+    pitchAt(flat);
+    const planted = ankle.getWorldPosition(new Vector3());
+    for (const [fraction, pivot, direction] of [[0.02, heel, -1], [0.06, heel, -1], [0.47, toe, 1], [0.53, toe, 1]]) {
+      const rotation = pitchAt(fraction * 2 * Math.PI);
+      assert.ok(direction * rotation.x > 0.035, `${P.kind} boot did not roll at ${fraction}`);
+      const contact = new Vector3(0, sole, pivot).applyQuaternion(rotation).add(ankle.getWorldPosition(new Vector3()));
+      assert.ok(Math.abs(contact.y - floor) < 0.12, `${P.kind} contact changed height by ${contact.y - floor}`);
+      assert.ok(Math.abs(contact.z - planted.z - pivot) < 0.12, `${P.kind} boot slipped forward or back`);
+      assert.ok(Math.abs(contact.x - planted.x) < 0.12, `${P.kind} boot slipped sideways`);
+    }
+    P.dispose();
+  }
+});
+
+test("the careful walk transfers weight toward the supporting boot", async () => {
+  await loadModel();
+  const P = makeColonist({});
+  for (let i = 0; i < 40; i++) P.animate({ moving: true, phase: 0 });
+  P.animate({ moving: true, phase: Math.PI / 2 });
+  assert.ok(P.body.position.x < -0.6, "weight should move toward the right boot in midstance");
+  P.animate({ moving: true, phase: 3 * Math.PI / 2 });
+  assert.ok(P.body.position.x > 0.6, "weight should move toward the left boot in midstance");
+  P.animate({ moving: true, slow: false, phase: Math.PI / 2 });
+  assert.equal(P.body.position.x, 0, "running uses its own stride");
+  P.dispose();
+});
+
 test("makeColonist shows the classic figure until the drawn one fits", async () => {
   await loadModel();
   const W = makeColonist({ cosmetic: "hat" });
@@ -105,6 +316,113 @@ test("makeColonist shows the classic figure until the drawn one fits", async () 
   assert.equal(W.kind, "classic");
   assert.equal(W.toolKind, "scrub");
   W.dispose();
+});
+
+test("the painted shading follows players when they switch to a saved cosmetic outfit", async () => {
+  await loadModel();
+  const look = { skin: "#bc835d" };
+  const P = makeColonist(look);
+  for (const cosmetic of ["", "hat", "scarf"]) {
+    P.setLook({ ...look, cosmetic });
+    let paint = P.figure.skull?.material;
+    P.root.traverse((mesh) => { if (mesh.userData.part === "Skin") paint = mesh.material; });
+    assert.equal(paint.color.getHexString(), "bc835d");
+    assert.ok(paint.gradientMap.image.width > 3, "skin has blended tones in every outfit");
+  }
+  P.dispose();
+});
+
+test("changing a classic outfit leaves its equipped tool's shading alone", async () => {
+  await loadModel();
+  const P = makeColonist({ cosmetic: "hat" });
+  P.setTool("broom");
+  const tool = P.toolSlot.getObjectByProperty("isMesh", true);
+  const paint = tool.material;
+  P.setLook({ cosmetic: "hat", jacket: "#178480" });
+  assert.strictEqual(tool.material, paint);
+  P.dispose();
+});
+
+test("face presets follow the selected body and survive the older outfit rig", async () => {
+  for (const gender of ["male", "female"]) await loadModel(gender);
+  const P = makeColonist({});
+  const face = () => {
+    let material = P.figure.skull?.material;
+    P.root.traverse((m) => { if (m.userData.part === "Skin") material = m.material; });
+    return material;
+  };
+  for (const cosmetic of ["", "hat"]) {
+    P.setLook({ gender: "male", cosmetic });
+    const clean = face();
+    P.setLook({ gender: "male", cosmetic, makeup: "berry" });
+    assert.equal(face(), clean, "makeup is inactive on the male option");
+    const distinct = new Set();
+    for (const facial_hair of ["stubble", "mustache", "goatee", "short-beard"]) {
+      P.setLook({ cosmetic, facial_hair });
+      distinct.add(face());
+    }
+    assert.equal(distinct.size, 4);
+    assert.ok(!distinct.has(clean));
+    P.setLook({ gender: "female", cosmetic, makeup: "berry" });
+    const berry = face();
+    P.setLook({ gender: "female", cosmetic, makeup: "berry", facial_hair: "goatee" });
+    assert.equal(face(), berry, "facial hair is inactive on the female option");
+    P.setLook({ gender: "female", cosmetic });
+    assert.notEqual(face(), berry);
+  }
+  P.dispose();
+});
+
+test("both body options ship with narrower eye openings", async () => {
+  const material = new MeshBasicMaterial({ side: DoubleSide });
+  const ray = new Raycaster(), origin = new Vector3(), direction = new Vector3(0, 0, -1);
+  for (const [gender, limit] of [["male", 0.60], ["female", 0.55]]) {
+    await loadModel(gender);
+    const P = makeDrawnColonist({ gender });
+    const eyes = P.faceDetail.filter(({ userData }) => ["Sclera", "Iris", "Pupil"].includes(userData.part))
+      .map(({ geometry }) => new Mesh(geometry, material));
+    const skin = [];
+    P.root.traverse((mesh) => {
+      if (mesh.userData.part === "Skin") skin.push(new Mesh(mesh.geometry, material));
+    });
+    const opening = new Box3();
+    // Look from in front of the neutral model. Only count eyeball pixels that aren't covered by skin.
+    for (let row = -16; row <= 16; row++) {
+      for (let col = 3; col < 34; col++) {
+        origin.set(col / 10, P.eyeY + row / 10, 18);
+        ray.set(origin, direction);
+        const lid = ray.intersectObjects(skin)[0];
+        const eye = ray.intersectObjects(eyes)[0];
+        if (eye && lid && eye.distance < lid.distance) opening.expandByPoint(origin);
+      }
+    }
+    const size = opening.getSize(new Vector3());
+    assert.ok(size.x >= 1.3 && size.y >= 0.5 && size.y / size.x < limit, `${gender} eye opening: ${size.x} × ${size.y}`);
+    P.dispose();
+  }
+  material.dispose();
+});
+
+test("both painted faces show a smaller iris with a round pupil about half its width", async () => {
+  for (const [gender, maxIris] of [["male", 1.16], ["female", 1.25]]) {
+    await loadModel(gender);
+    const P = makeDrawnColonist({ gender });
+    const capSize = (part) => {
+      const pos = P.faceDetail.find((piece) => piece.userData.part === part).geometry.attributes.position;
+      const point = new Vector3(), box = new Box3();
+      for (let i = 0; i < pos.count; i++) {
+        point.fromBufferAttribute(pos, i);
+        if (point.x > 0) box.expandByPoint(point);
+      }
+      return box.getSize(point);
+    };
+    const iris = capSize("Iris"), pupil = capSize("Pupil");
+    const diameterRatio = pupil.x / iris.x;
+    assert.ok(iris.x > 0.84 && iris.x < maxIris, `${gender} iris width ${iris.x}`);
+    assert.ok(diameterRatio > 0.40 && diameterRatio < 0.61, `${gender} pupil-to-iris ratio ${diameterRatio}`);
+    assert.ok(pupil.y / pupil.x > 0.78 && pupil.y / pupil.x < 1.23, `${gender} pupil width ${pupil.x}, height ${pupil.y}`);
+    P.dispose();
+  }
 });
 
 test("she is her own model, a little shorter than him, and changing gender changes the body", async () => {
@@ -221,6 +539,47 @@ test("in the game the face is simplified, and the Me page keeps the modelled one
   assert.ok(dir(far, hand).distanceTo(dir(near, hand)) < 1e-6);
   P.setInkDetail(true);
   assert.equal(skin.geometry, near);
+  P.dispose();
+});
+
+test("faces use their modeled detail when the game can draw it at the current zoom", async () => {
+  await loadModel();
+  const view = { entities: { people: new Map() }, scene: new Scene(), g: { H: 900 }, dpr: 1,
+    camera: { top: 265, bottom: -265 } };
+  const draw = () => View3D.prototype.syncPerson3d.call(view, "me", { look: {}, x: 20, y: 20 }, 0);
+  draw();
+  const P = view.entities.people.get("me");
+  assert.equal(P.inkDetail, false, "normal play uses the small-face treatment");
+  view.camera.top = 150;
+  view.camera.bottom = -150;
+  draw();
+  assert.equal(P.inkDetail, true, "zooming in restores the modeled features");
+  view.dpr = 0.8;
+  draw();
+  assert.equal(P.inkDetail, false, "detail tracks rendered pixels when graphics quality drops");
+  P.dispose();
+});
+
+test("small gameplay faces have dedicated feature paint that follows the selected skin and face preset", async () => {
+  for (const gender of ["male", "female"]) await loadModel(gender);
+  const look = { gender: "male", skin: "#995f44" };
+  const P = makeColonist(look);
+  const skin = () => P.root.getObjectsByProperty("isSkinnedMesh", true).find((mesh) => mesh.userData.part === "Skin");
+  const full = skin().material;
+  P.setInkDetail(false);
+  const small = skin().material;
+  assert.notEqual(small, full);
+  assert.equal(small.color.getHexString(), "995f44");
+  P.setLook({ ...look, facial_hair: "short-beard" });
+  assert.notEqual(skin().material, small);
+  P.setLook(look);
+  assert.equal(skin().material, small);
+  P.setLook({ gender: "female", skin: "#995f44", makeup: "berry" });
+  const madeUp = skin().material;
+  P.setInkDetail(true);
+  assert.notEqual(skin().material, madeUp);
+  P.setInkDetail(false);
+  assert.equal(skin().material, madeUp);
   P.dispose();
 });
 

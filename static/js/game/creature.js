@@ -75,16 +75,16 @@ export class CreatureSim {
     const night = NIGHT(ctx.minutes);
     // --- fear from people who come too close too fast
     let threat = null, worst = 0;
-    for (const p of players) {
-      if (rec.owner === p.id) continue;
+    for (const p of rec.owner == null ? players : []) {
+      if (!p.moving || p.slow !== false) continue;
       const dist = Math.hypot(p.x - c.x, p.y - c.y);
       const comfort = this.comfort(c, p);
       if (dist < comfort) {
         const speed = Math.hypot(p.vx, p.vy);
         const toward = speed > 1 ? ((c.x - p.x) * p.vx + (c.y - p.y) * p.vy) / (dist * speed + 1e-6) : 0;
         let s = 0;
-        if (p.moving && !p.slow && toward > 0.2) s = (1 - dist / comfort) * 1.4;
-        else if (p.moving && dist < comfort * 0.45) s = (p.slow ? 0.25 : 0.7) * (1 - dist / comfort);
+        if (toward > 0.2) s = (1 - dist / comfort) * 1.4;
+        else if (dist < comfort * 0.45) s = 0.7 * (1 - dist / comfort);
         if (s > worst) { worst = s; threat = p; }
       }
     }
@@ -378,9 +378,8 @@ export class CreatureSim {
       }
     }
     // personal space: wild animals won't wander into a stranger's comfort zone on their own
-    if (!["approach", "toss", "flee", "come", "follow", "feeder"].includes(c.beh)) {
+    if (c.rec.owner == null && !["approach", "toss", "flee", "come", "follow", "feeder"].includes(c.beh)) {
       for (const p of players) {
-        if (c.rec.owner === p.id) continue;
         const comfort = this.comfort(c, p) * 0.85;
         const dx = c.x - p.x, dy = c.y - p.y, d = Math.hypot(dx, dy) || 1;
         if (d < comfort) {

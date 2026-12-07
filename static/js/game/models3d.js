@@ -3,6 +3,7 @@
 import * as THREE from "../vendor/three.min.js";
 import { CelMaterial } from "./ink.js";
 import { dressedLimb, garmentFront, garmentGeometry } from "./avatar_geometry.js";
+import { makeStrideTorso, poseStride, strideLeg } from "./colonist_stride.js";
 
 const MATS = new Map();
 export function mat(color, opts = {}) {
@@ -333,6 +334,7 @@ function styleHair(group, style) {
 export function makeHuman(look) {
   const root = new THREE.Group();
   const body = new THREE.Group(); root.add(body);
+  const { pivot: torso, upper } = makeStrideTorso(body, new THREE.Vector3(0, 41, 0));
   const R = { root, body, look: null };
   const palette = { skin: [], jacket: [], sleeves: [], trim: [], trousers: [], brows: [] };
   const attach = (parent, geo, options, key) => {
@@ -345,6 +347,7 @@ export function makeHuman(look) {
 
   // Full-length trousers and leather boots share the grounded walking rig.
   R.hips = []; R.knees = []; R.shoulderMounts = [];
+  R.strideLegs = []; R.ankles = [];
   const hipMounts = [];
   const patches = [], bootTops = [], laces = [];
   for (const side of [-1, 1]) {
@@ -352,19 +355,26 @@ export function makeHuman(look) {
     mount.position.set(side * 3.93, 35.5, 0);
     body.add(mount); hipMounts.push(mount); palette.trousers.push(clothing);
     patches.push(attach(knee, rbox(3.45, 4.65, 0.36, 0.16), { x: side * 0.18, y: -1.55, z: 2.2, rz: 0.08 * side, shadow: false }, fabric("#657270")));
+    const ankle = new THREE.Group(), boot = new THREE.Group();
+    ankle.position.y = -15.5;
+    boot.position.y = -ankle.position.y;
+    knee.add(ankle); ankle.add(boot);
+    const hipAt = mount.position.clone(), kneeAt = hipAt.clone().add(knee.position);
+    R.strideLegs.push(strideLeg(hipAt, kneeAt, kneeAt.clone().add(ankle.position), -3.22, -1.5, 4.9));
+    R.ankles.push(ankle);
     // a sole that follows the boot's outline, with a low heel
-    attach(knee, sph(1, 20, 10), { y: -18.12, z: 2.45, sx: 2.38, sy: 0.6, sz: 3.95 }, sole);
-    attach(knee, rbox(3.3, 0.9, 2.4, 0.4), { y: -18.25, z: -0.35 }, sole);
-    attach(knee, sph(1, 20, 12), { y: -17.05, z: 2.42, sx: 2.3, sy: 1.5, sz: 3.85 }, leather);
-    attach(knee, sph(1, 18, 10), { y: -15.55, z: 0.91, sx: 1.93, sy: 2.27, sz: 2.36, rx: -0.32 }, leather);
-    attach(knee, cyl(1.91, 2.12, 3.5), { y: -14.64, sz: 0.85 }, leather);
-    bootTops.push(attach(knee, cyl(2.18, 1.96, 5.3), { y: -11.65, sz: 0.85 }, leather));
-    const ties = new THREE.Group(); knee.add(ties); laces.push(ties);
+    attach(boot, sph(1, 20, 10), { y: -18.12, z: 2.45, sx: 2.38, sy: 0.6, sz: 3.95 }, sole);
+    attach(boot, rbox(3.3, 0.9, 2.4, 0.4), { y: -18.25, z: -0.35 }, sole);
+    attach(boot, sph(1, 20, 12), { y: -17.05, z: 2.42, sx: 2.3, sy: 1.5, sz: 3.85 }, leather);
+    attach(boot, sph(1, 18, 10), { y: -15.55, z: 0.91, sx: 1.93, sy: 2.27, sz: 2.36, rx: -0.32 }, leather);
+    attach(boot, cyl(1.91, 2.12, 3.5), { y: -14.64, sz: 0.85 }, leather);
+    bootTops.push(attach(boot, cyl(2.18, 1.96, 5.3), { y: -11.65, sz: 0.85 }, leather));
+    const ties = new THREE.Group(); boot.add(ties); laces.push(ties);
     for (let j = 0; j < 4; j++) attach(ties, box(1.38, 0.13, 0.19), { y: -15.0 - j * 0.37, z: 3.03 + j * 0.29, rz: j % 2 ? 0.14 : -0.14, shadow: false }, mat("#ac9374"));
     R.hips.push(hip); R.knees.push(knee);
   }
 
-  const tailoring = new THREE.Group(); body.add(tailoring);
+  const tailoring = new THREE.Group(); upper.add(tailoring);
   R.torso = attach(tailoring, garmentGeometry(jacketProfile(false, "field-jacket")), {}, "jacket");
   const neckline = [[-2.12, 58.21], [-2.9, 57.28], [-1.39, 56.47], [0, 55.62], [1.39, 56.47], [2.9, 57.28], [2.12, 58.21], [0, 57.14]];
   const inset = new THREE.BufferGeometry();
@@ -390,8 +400,8 @@ export function makeHuman(look) {
   }
   for (let i = 0; i < 6; i++) buttons.push(attach(tailoring, sph(0.29, 10, 6), { x: 0.25, y: 35.8 + i * 3.66, sz: 0.55, shadow: false }, hardware));
 
-  const neck = attach(body, tapered([[0, 56.4], [2.55, 56.7], [2.26, 58.12], [2.0, 59.85], [2.13, 61.61], [2.46, 62.19], [0, 62.23]]), { sz: 0.91 }, "skin");
-  R.head = new THREE.Group(); R.head.position.y = 66.15; body.add(R.head);
+  const neck = attach(upper, tapered([[0, 56.4], [2.55, 56.7], [2.26, 58.12], [2.0, 59.85], [2.13, 61.61], [2.46, 62.19], [0, 62.23]]), { sz: 0.91 }, "skin");
+  R.head = new THREE.Group(); R.head.position.y = 66.15; upper.add(R.head);
   // The cheek, chin and brow are part of the head surface.
   const faceCurve = new THREE.SplineCurve(HEAD_PROFILE.map(([r, y]) => new THREE.Vector2(r, y)));
   const face = new THREE.LatheGeometry(faceCurve.getPoints(44).map((p) => p.setX(Math.max(0, p.x))), 36);
@@ -403,7 +413,7 @@ export function makeHuman(look) {
   smoothFaceNormals(face);
   const baseFace = vertices.array.slice();
   R.skull = attach(R.head, face, {}, "skin");
-  const eyes = [], brows = [], mouth = [], irises = [];
+  const eyes = [], brows = [], mouth = [], irises = [], ears = [];
   const nose = new THREE.Group(); R.head.add(nose);
   attach(nose, garmentGeometry([
     [-2.19, 0.1, 0.11, 3.65, 0], [-2.03, 0.55, 0.46, 4.04, 0], [-1.78, 0.74, 0.70, 4.08, 0],
@@ -411,14 +421,15 @@ export function makeHuman(look) {
     [0.33, 0.39, 0.33, 3.79, 0], [0.93, 0.37, 0.20, 3.72, 0], [1.22, 0.16, 0.08, 3.65, 0],
   ]), { shadow: false }, "skin");
   for (const side of [-1, 1]) {
-    attach(R.head, sph(1, 12, 8), { x: side * 4.08, y: -0.8, z: -0.16, sx: 0.72, sy: 1.39, sz: 0.87, rz: -side * 0.17, shadow: false }, "skin");
+    const ear = attach(R.head, sph(1, 12, 8), { x: side * 4.08, y: -0.8, z: -0.16, sx: 0.72, sy: 1.39, sz: 0.87, rz: -side * 0.17, shadow: false }, "skin");
+    ears.push({ ear, side, rest: ear.geometry.attributes.position.array.slice() });
     const eye = new THREE.Group(); eye.position.set(side * 1.55, 0.07, 3.59); eye.rotation.y = side * 0.25; R.head.add(eye); eyes.push(eye);
     attach(eye, sph(1, 16, 10), { sx: 0.87, sy: 0.31, sz: 0.22, shadow: false }, mat("#e1d9c8"));
     const lid = new THREE.CatmullRomCurve3([[-0.88, 0.02, 0.011], [-0.52, 0.20, 0.15], [0.0, 0.305, 0.17],
       [0.52, 0.20, 0.142], [0.88, 0.02, 0.008]].map((p) => new THREE.Vector3(...p)));
     attach(eye, new THREE.TubeGeometry(lid, 14, 0.075, 6), { shadow: false }, "skin");
-    irises.push(attach(eye, sph(1, 14, 8), { z: 0.194, sx: 0.312, sy: 0.30, sz: 0.065, shadow: false }, mat("#694b32")));
-    attach(eye, sph(1, 12, 8), { z: 0.251, sx: 0.151, sy: 0.161, sz: 0.025, shadow: false }, mat("#27211a"));
+    irises.push(attach(eye, sph(1, 14, 8), { z: 0.194, sx: 0.268, sy: 0.268, sz: 0.065, shadow: false }, mat("#694b32")));
+    attach(eye, sph(1, 12, 8), { z: 0.251, sx: 0.132, sy: 0.132, sz: 0.025, shadow: false }, mat("#27211a"));
     attach(eye, sph(1, 10, 6), { x: -0.073, y: 0.090, z: 0.274, sx: 0.047, sy: 0.052, sz: 0.017, shadow: false }, mat("#ebe1d1"));
     brows.push(attach(eye, sph(1, 14, 8), { y: 0.85, z: 0.035, sx: 0.91, sy: 0.151, sz: 0.235, rz: side * -0.06, shadow: false }, "brows"));
     if (side < 0) {
@@ -429,6 +440,10 @@ export function makeHuman(look) {
       mouth.push(attach(R.head, sph(1, 14, 8), { y: -3.62, z: 3.36, sx: 0.72, sy: 0.2, sz: 0.28, shadow: false }, null));
     }
   }
+  mouth[0].name = "Mouth seam";
+  mouth[1].name = "Lower lip";
+  const mouthVertices = mouth[0].geometry.attributes.position;
+  const restMouth = mouthVertices.array.slice();
   // the small features of the face: inked in close-ups, left as clean paint at game distance
   R.faceDetail = [];
   nose.traverse((o) => { if (o.isMesh) R.faceDetail.push(o); });
@@ -445,7 +460,7 @@ export function makeHuman(look) {
   for (const side of [-1, 1]) {
     const { mount, upper: sh, lower: el, clothing } = dressedLimb(side < 0 ? "left-sleeve" : "right-sleeve", SLEEVE, 10.9);
     mount.position.set(side * 7.7, 54.15, 0);
-    body.add(mount); R.shoulderMounts.push(mount); palette.sleeves.push(clothing);
+    upper.add(mount); R.shoulderMounts.push(mount); palette.sleeves.push(clothing);
     attach(el, cyl(1.43, 1.37, 1.48), { y: -9.3, sz: 0.93 }, "trim");
     const hand = new THREE.Group(); hand.position.y = -10.5; el.add(hand);
     attach(hand, sph(1, 16, 12), { y: -0.91, sx: 0.75, sy: 1.24, sz: 0.60, rx: -0.12 }, "skin");
@@ -457,7 +472,7 @@ export function makeHuman(look) {
     R.shoulders.push(sh); R.elbows.push(el); R.hands.push(hand);
   }
   R.toolSlot = new THREE.Group(); R.toolSlot.position.y = -11.1; R.elbows[1].add(R.toolSlot);
-  R.cosmetic = new THREE.Group(); body.add(R.cosmetic);
+  R.cosmetic = new THREE.Group(); upper.add(R.cosmetic);
   const headwear = new THREE.Group(); R.head.add(headwear);
 
   R.setLook = (look) => {
@@ -530,6 +545,38 @@ export function makeHuman(look) {
       irises[i].material = mat(R.look.iris || "#694b32");
     }
     for (const [i, lip] of mouth.entries()) lip.material = mat(darker(sk, i ? 0.8 : 0.48));
+    const mouthShape = factor("mouth_shape"), lipThickness = factor("lip_thickness");
+    if (R.mouthShape !== mouthShape || R.lipThickness !== lipThickness) {
+      R.mouthShape = mouthShape;
+      R.lipThickness = lipThickness;
+      for (let i = 0; i < mouthVertices.count; i++) {
+        const across = Math.min(1, Math.abs(restMouth[i * 3]) / 1.12);
+        const y = restMouth[i * 3 + 1], seam = -3.2 + 0.28 * across ** 2;
+        mouthVertices.setY(i, y + 0.255 * mouthShape * THREE.MathUtils.smoothstep(across, 0.22, 1) + (y - seam) * 0.45 * lipThickness);
+      }
+      mouthVertices.needsUpdate = true;
+      mouth[0].geometry.computeVertexNormals();
+      mouth[0].geometry.computeBoundingSphere();
+      mouth[1].scale.y = 0.20 * (1 + 0.62 * lipThickness);
+      mouth[1].position.y = -3.62 - 0.09 * lipThickness;
+    }
+    const earShape = factor("ear_shape"), earSize = factor("ear_size");
+    const earScale = 1 + 0.26 * earSize;
+    for (const { ear, side, rest } of ears) {
+      ear.position.set(side * (4.08 + 0.13 * earSize), -0.8 + 0.56 * factor("ear_position"), -0.16);
+      ear.scale.set(0.72 * earScale, 1.39 * earScale, 0.87 * earScale);
+      if (earShape === R.earShape) continue;
+      const pos = ear.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const [x, y, z] = rest.subarray(i * 3, i * 3 + 3);
+        const rim = earShape * Math.max(0, y) ** 2;
+        pos.setXYZ(i, x + side * 0.29 * rim, y + 0.18 * rim, z - 0.19 * rim);
+      }
+      pos.needsUpdate = true;
+      ear.geometry.computeVertexNormals();
+      ear.geometry.computeBoundingSphere();
+    }
+    R.earShape = earShape;
     const style = R.look.style || "short";
     if (R.hairStyle !== style) {
       R.hairStyle = style;
@@ -569,23 +616,18 @@ export function makeHuman(look) {
 
   const q = new THREE.Quaternion(), down = new THREE.Vector3(0, -1, 0), v = new THREE.Vector3();
   let travel = 0;
-  R.animate = (s) => {
+  R.animate = (s, scale = 1) => {
     travel += ((s.moving ? 1 : 0) - travel) * 0.22;
-    const mv = travel, ph = s.phase || 0, t = s.time || 0, act = s.act;
-    const swing = mv * Math.sin(ph) * (s.slow ? 0.27 : 0.48);
-    let crouch = 0;
-    R.hips[0].rotation.set(-swing, 0, 0); R.hips[1].rotation.set(swing, 0, 0);
-    R.knees[0].rotation.x = mv * Math.max(0, Math.sin(ph + 0.8)) * 0.75;
-    R.knees[1].rotation.x = mv * Math.max(0, Math.sin(ph + 0.8 + Math.PI)) * 0.75;
-    for (const i of [0, 1]) {
-      const side = i ? 1 : -1;
-      const breathe = (1 - mv) * Math.sin(t * 1.7 + side) * 0.02;
-      R.shoulders[i].rotation.set(-side * swing * 0.72 + 0.04 * (1 - mv), 0, side * (0.12 + breathe));
-      R.elbows[i].rotation.set(-0.3 - mv * (0.1 - side * Math.sin(ph) * 0.055), 0, 0);
+    const t = s.time || 0, act = s.act;
+    const walking = poseStride(R, torso, s, travel, 0, scale);
+    for (const [i, ankle] of R.ankles.entries()) {
+      ankle.quaternion.identity();
+      if (walking) {
+        ankle.quaternion.copy(R.hips[i].quaternion).multiply(R.knees[i].quaternion).invert();
+        ankle.rotateX(R.strideLegs[i].toe);
+      }
     }
-    body.position.y = mv * (Math.abs(Math.sin(ph)) * 0.85 - 0.55);
-    body.rotation.set(mv * 0.035, 0, -mv * Math.sin(ph) * 0.02);
-    R.head.rotation.set(0, mv * Math.sin(ph) * 0.025, -body.rotation.z * 0.64);
+    let crouch = 0;
     if (act === "gather") {
       crouch = 7;
       for (const i of [0, 1]) { R.hips[i].rotation.x = -1.0; R.knees[i].rotation.x = 1.7; }
@@ -616,7 +658,7 @@ export function makeHuman(look) {
       else if (s.reach.y < 30) R.head.rotation.x = 0.4;
     }
     body.position.y -= crouch;
-    if (R.scarfTail) R.scarfTail.rotation.x = 0.4 + mv * 0.5 + Math.sin(t * 5) * 0.12;
+    if (R.scarfTail) R.scarfTail.rotation.x = 0.4 + travel * 0.5 + Math.sin(t * 5) * 0.12;
     R.toolSlot.visible = !!(R.toolKind && R.toolKind !== "hand" && !(act === "scrub" && s.longReach));
     if (R.fruit) R.fruit.visible = act === "offer";
   };

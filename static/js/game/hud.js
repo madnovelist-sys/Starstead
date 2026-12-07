@@ -727,8 +727,7 @@ export class Hud {
       <div class="thought"><span class="ico">${THOUGHT_ICON[care?.napping ? "sleepy" : c.mood] || "🍃"}</span><div><b>${esc(title)}</b><small>${esc(reason)}</small></div></div>
       ${bar("Your trust", trust / 100, "#e9c77f")}
       ${carePanel}${actions}${drives}
-      ${!rec.owner ? `<div class="btn-row"><button class="gbtn ${g.soft ? "" : "alt"}" data-a="soft">${g.soft ? "Walking softly ✓" : "Walk softly"}</button></div>
-        <p class="touch-hint">Moving softly (or holding Shift) lets you get closer without startling it.</p>` : ""}
+      ${!rec.owner ? `<p class="touch-hint">You can walk near wild sailbacks. Running too close can startle them.</p>` : ""}
     </div>`;
   }
 

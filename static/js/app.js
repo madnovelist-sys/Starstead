@@ -537,7 +537,8 @@ class App {
     const opts = s.appearanceOptions;
     const labels = { "field-jacket": "Field jacket", "work-vest": "Canvas vest", overshirt: "Work overshirt",
       work: "Work trousers", patched: "Patched trousers", trail: "Trail trousers", "lace-up": "Lace-up boots", riding: "Riding boots",
-      soft: "Soft arch", straight: "Straight", arched: "High arch", angled: "Angled", bushy: "Bushy", fine: "Fine" };
+      soft: "Soft arch", straight: "Straight", arched: "High arch", angled: "Angled", bushy: "Bushy", fine: "Fine",
+      "soft-rose": "Soft rose", "short-beard": "Short beard" };
     const colors = { skin: ["Fair", "Warm light", "Tan", "Brown", "Deep brown"],
       hair: ["Black", "Brown", "Auburn", "Blond", "Silver", "Slate"], jacket: ["Rust", "Teal", "Moss", "Heather", "Ochre", "Brick"],
       iris: ["Brown", "Dark brown", "Hazel", "Green", "Blue", "Grey"] };
@@ -552,6 +553,7 @@ class App {
     const sliders = Object.entries(s.appearanceSliders);
     const bodySliders = sliders.filter(([key]) => BODY.includes(key)).map(range).join("");
     const faceSliders = sliders.filter(([key]) => !BODY.includes(key)).map(range).join("");
+    const faceStyle = look.gender === "female" ? choice("makeup", "Makeup") : choice("facial_hair", "Facial hair");
     const cosmetics = [{ id: "", name: "None", needs: 0 }, { id: "scarf", name: "Starlight scarf", needs: 1 }, { id: "hat", name: "Wayfarer hat", needs: 3 }, { id: "glowmoth", name: "Pet glowmoth", needs: 6 }];
     const done = me.optionalDone;
     const skillNames = { restoration: "Restoration", foraging: "Foraging", crafting: "Crafting", husbandry: "Husbandry", exploration: "Exploration" };
@@ -573,7 +575,7 @@ class App {
             <button class="btn small primary creator-save" data-act="saveLook" ${this.draft && !this.savingLook ? "" : "disabled"}>${this.savingLook ? "Saving…" : "Save look"}</button>
           </div><div class="creator-controls">
             <fieldset><legend>Body</legend>${choice("gender", "Gender")}${sw("skin", "Skin tone")}${bodySliders}</fieldset>
-            <fieldset><legend>Face and hair</legend>${sw("hair", "Hair color")}${choice("style", "Hairstyle")}${sw("iris", "Eye color")}${choice("brows", "Eyebrows")}${faceSliders}</fieldset>
+            <fieldset><legend>Face and hair</legend>${sw("hair", "Hair color")}${choice("style", "Hairstyle")}${sw("iris", "Eye color")}${choice("brows", "Eyebrows")}${faceStyle}${faceSliders}</fieldset>
             <fieldset><legend>Clothing</legend>${choice("top", "Top")}${sw("jacket", "Top color")}${choice("trousers", "Trousers")}${choice("boots", "Boots")}</fieldset>
             <fieldset><legend>Earned extras</legend>
             ${cosmetics.map((c) => { const ok = done >= c.needs; return `<div class="cosmetic"><span class="lock">${ok ? (look.cosmetic === c.id ? "✦" : "○") : "🔒"}</span><div style="flex:1"><b>${esc(c.name)}</b><div class="muted small">${c.needs ? (ok ? "Unlocked by extra chores" : `${c.needs - done} more extra-credit task${c.needs - done === 1 ? "" : "s"} to unlock`) : "Plain and simple"}</div></div>${ok ? `<button class="btn tiny ${look.cosmetic === c.id ? "primary" : ""}" data-look="cosmetic" data-val="${c.id}">${look.cosmetic === c.id ? "Wearing" : "Wear"}</button>` : ""}</div>`; }).join("")}
@@ -863,6 +865,17 @@ class App {
     const t = e.target;
     if (t.dataset.lookChoice) {
       this.setAvatarChoice(t.dataset.lookChoice, t.value);
+      if (t.dataset.lookChoice === "gender") {
+        this.render();
+        $('[data-look-choice="gender"]')?.focus({ preventScroll: true });
+        return;
+      }
+      if (t.dataset.lookChoice === "makeup" || t.dataset.lookChoice === "facial_hair") {
+        this.avatarCloseup = true;
+        this.render();
+        $(`[data-look-choice="${t.dataset.lookChoice}"]`)?.focus({ preventScroll: true });
+        return;
+      }
       return this.drawAvatar();
     }
     if (t.dataset.sub) return this.act("occ_subtask", { id: Number(t.dataset.sub), index: Number(t.dataset.index), done: t.checked });

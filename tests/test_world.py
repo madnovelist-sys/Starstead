@@ -242,9 +242,30 @@ class WorldTests(unittest.TestCase):
         self.move("Pete", 500, 470)
         rel = W._rel(W.player(self.h.st, self.pete), "sb_silver")
         rel["trust"] = 20
+        self.h.act("Pete", "g_pos", x=500, y=470, moving=True, slow=False, vx=118, vy=0)
         self.h.act("Pete", "g_publish", states=[], events=[{"cid": "sb_silver", "type": "startled", "by": self.pete}])
         self.assertEqual(rel["trust"], 17)
         self.assertGreater(rel["chase"], 0)
+
+    def test_quiet_walkers_and_other_players_pets_do_not_record_startles(self):
+        self.h.act("Ada", "play_stop")
+        self.move("Pete", 965, 465)
+        self.h.act("Pete", "g_travel", exit="to_fernwild")
+        st = self.h.st
+        cid = "sb_silver"
+        rel = W._rel(W.player(st, self.pete), cid)
+        rel["trust"] = 20
+        event = {"cid": cid, "type": "startled", "by": self.pete}
+        self.h.act("Pete", "g_pos", x=500, y=470, moving=True, slow=True, vx=50, vy=0)
+        self.h.act("Pete", "g_publish", states=[], events=[event])
+        self.assertEqual((rel["trust"], rel["startle"]), (20, 0))
+        with st.tx():
+            w = W.world(st)
+            w["creatures"][cid]["owner"] = self.ada
+            W.save_world(st, w)
+        self.h.act("Pete", "g_pos", x=500, y=470, moving=True, slow=False, vx=118, vy=0)
+        self.h.act("Pete", "g_publish", states=[], events=[event])
+        self.assertEqual((rel["trust"], rel["startle"]), (20, 0))
 
     def test_only_scene_host_can_publish(self):
         self.move("Pete", 560, 520)

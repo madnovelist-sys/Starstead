@@ -637,13 +637,13 @@ def short(body, H):
     fem = is_female()
     rng = np.random.default_rng(5)
     cap("Hair short cap", body, H.eye_z, base=0.003, top=0.004, rise=0.002)
-    lean = -10 if fem else -5                 # the quiff leans a little to the figure's right
-    rise = 0.026 if fem else 0.030
+    lean = -29 if fem else -34
+    rise = 0.029 if fem else 0.034
     for i, u in enumerate((-42, -30, -18, -6, 6, 18, 30, 42)):
         v0 = hairline_v(H, u)
-        r = rise * (1 - 0.7 * (u / 46) ** 2) * rng.uniform(0.9, 1.1)
-        keys = [(M(u, v0 + 1), 0.004), (M(u + lean * 0.3, v0 + 12), 0.008 + r * 0.75),
-                (M(u + lean * 0.6, v0 + 30), 0.010 + r), (M(u + lean, 112), 0.010 + r * 0.55),
+        r = rise * (1 - 0.72 * ((u - 5) / 51) ** 2) * rng.uniform(0.86, 1.12)
+        keys = [(M(u, v0 + 1), 0.004), (M(u + lean * 0.53, v0 + 10), 0.008 + r * 0.75),
+                (M(u + lean * 0.83, v0 + 31), 0.010 + r), (M(u + lean * 0.75, 112), 0.010 + r * 0.55),
                 (M((u + lean) * 1.05, 140), 0.010), (M((u + lean) * 0.9, 160), 0.008)]
         lock(f"Hair short top {i + 1}", H, keys, taper(0.046 * rng.uniform(0.92, 1.08), root=0.8), flat=0.5)
     side_locks("short", H)
@@ -654,11 +654,11 @@ def cropped(body, H):
     """Short all over, longer on top, the top combed forward into a short lifted fringe."""
     rng = np.random.default_rng(9)
     cap("Hair cropped cap", body, H.eye_z, front=0.092, base=0.0035, top=0.004, rise=0.002)
-    # the fringe ends along the hairline in one even line, its locks overlapping and softly pointed
+    # Small staggered tips give the crop a broken, brushed-forward edge.
     for i, u in enumerate(np.linspace(-46, 46, 11)):
         v0 = hairline_v(H, u, front=0.092)
         keys = [(M(u * 0.6, 150), 0.006), (M(u * 0.85, 118), 0.009), (M(u * 0.98, 84), 0.011),
-                (M(u + 3, v0 + 12), 0.013), (M(u + 4, v0 + 2), 0.008)]
+                (M(u + 5, v0 + 12), rng.uniform(0.011, 0.016)), (M(u + 9, v0 + rng.uniform(0, 7)), 0.006)]
         lock(f"Hair cropped top {i + 1}", H, keys,
              taper(0.044 * rng.uniform(0.95, 1.05), root=0.6, peak=0.3, power=4.0, tip=0.008), flat=0.42)
     fringe_edge("cropped", H, front=0.092)
@@ -711,9 +711,9 @@ def shaved(body, H):
 
 
 def bun(body, H):
-    """Combed back to a twisted knot high on the back of the head."""
-    T = M(0, 124)
-    combed("bun", body, H, T, 0.012, low=False)
+    """Combed back to a loose twisted knot near the nape."""
+    T = D(168, -5)
+    combed("bun", body, H, T, 0.012, low=True)
     p, nor = H.on_skull(T, 0.0)
     R = 0.043 if is_female() else 0.046
     c = p + nor * R * 0.35
@@ -790,7 +790,8 @@ def tied_back(body, H):
 
 def curly(body, H):
     """A compact cap of round curl clusters, close at the sides, tapered at the nape."""
-    curls("curly", body, H, H.centre + Vector((0, 0.006, 0.010)), (H.top - H.centre.z) + 0.006, 0.020, seed=7)
+    curls("curly", body, H, H.centre + Vector((0, 0.006, 0.010)), (H.top - H.centre.z) + 0.006, 0.0175,
+          spacing=1.24, seed=7)
 
 
 def coils(body, H):

@@ -1,4 +1,36 @@
-# Starstead 1.0 (alpha 17) · Hand-drawn
+# Starstead 1.0 (alpha 33) · Hand-drawn
+
+**New in alpha 33 (eyes and facial hair).** Smaller irises and rounder pupils give colonists more natural eye proportions. The short beard and goatee join the mustache at both corners of the mouth, with bare skin around the lips.
+
+**New in alpha 32 (face sliders and running).** In **Me → Appearance → Face and hair**, adjust mouth corners, lip fullness, and the height, shape and size of the ears. Hold **Shift** with any WASD or arrow key to run.
+
+**New in alpha 31 (facial detail).** Colonists have clearer eyes, noses and mouths at normal gameplay zoom. Use **+** to get a closer look at the sculpted facial features.
+
+**New in alpha 30 (male avatar).** The male colonist has a gentler lower-back curve and a chest that sits more naturally over the waist, both standing and walking.
+
+**New in alpha 29 (walking posture).** Colonists turn their shoulders gently with each step and look ahead as their arms swing. The forward elbow bends a little more, and the hands follow the swing.
+
+**New in alpha 28 (walking animation).** Colonists land on their heels, shift their weight over the planted boot, and roll onto their toes as they push off.
+
+**New in alpha 27 (running and sailbacks).** Hold **Shift+W** or **Shift+↑** to run forward. The ordinary walk is careful and keeps wild sailbacks calm. Running near them can still startle them. Bonded companions stay calm around other players, even runners.
+
+**New in alpha 26 (walking).** Colonists use the careful pace and shorter stride for all walking. Near a wild creature, hold Shift or choose Quiet approach to startle it less.
+
+**New in alpha 25 (walking).** The planted boot stays on the ground as the body passes over it. The other foot lifts and swings through, and careful walking uses smaller steps.
+
+**New in alpha 24 (walking).** Colonists walk with a more relaxed chest and a smaller arm swing. The shoulders turn gently with each step.
+
+**New in alpha 23 (short beard).** A little bare skin now separates the Short Beard’s mustache from the lips. The hair still joins on either side of the mouth.
+
+**New in alpha 22 (short beard).** The mustache joins the Short Beard at both corners of the mouth, with the beard still low along the jaw and chin.
+
+**New in alpha 21 (short beard).** The Short Beard preset sits lower, with soft edges along the jaw and chin and clear skin over the cheekbones.
+
+**New in alpha 20 (facial hair polish).** Short beards now wrap around the cheeks and jaw with softer edges. Mustaches have rounded ends, including the versions paired with stubble, a goatee, and a short beard.
+
+**New in alpha 19 (makeup and facial hair).** In **Me → Appearance → Face and hair**, choose Soft rose, Copper, Berry, or Smoky makeup for the female body, or Stubble, Mustache, Goatee, or Short beard for the male body. Facial hair follows your hair color. The presets show in close-ups, portraits, and gameplay.
+
+**New in alpha 18 (painted colonists).** Player characters have more natural eyes and jawlines, a swept short cut, a textured crop, tighter curls, and a low bun. Skin, hair and workwear have softer painted shading in the game. Open **Me → Appearance → Face** for a rotatable close-up, and look for the warm bust portraits beside player names. Saved appearance choices carry over.
 
 **New in alpha 17 (her, hairstyles, body shapes and faces).** The modelled colonist now comes as a woman too: choose Female on the Me page and she has her own body, a little shorter, with her own shoulders, waist and hips, in the same shirt-jacket, trousers and boots. All twelve hairstyles are modelled for both of them, drawn as big inked locks of hair that lie close to the head at the sides, with even, soft-edged fringes: short, long, curly, bun, cropped, braid, side part, tied back, coils, wavy, undercut and shaved, and there's bald too. The braid and the ponytail are held by brass bands, her side part and wavy cut have a brass clip, and buzzed hair is a stubble shade mixed from your own hair and skin colours. Faces have more choices: six eye colours (brown, dark brown, hazel, green, blue and grey), six eyebrow shapes (soft arch, straight, high arch, angled, bushy and fine) and a Nose width slider. The Me page has a new Body group with four sliders: Height, Build, Shoulders and Hips. Everyone starts in the middle (and with brown eyes and the soft arch), so nobody's colonist changes until they choose something new. Only a hat, a scarf or the work vest still bring back the older figure (which follows Height but not the other three) until those are modelled too. Alpha 16 saves load as they are, with everyone's look kept.
 
@@ -97,7 +129,7 @@ The package starts with a fresh household. The save file, `starstead.sqlite3`, i
 | | Computer | Touch |
 |---|---|---|
 | Walk | Click the ground, or WASD / arrow keys | Tap the ground |
-| Walk softly (near wild creatures) | Hold Shift | "Walk softly" in a creature's panel |
+| Run | Shift + any WASD or arrow key | — |
 | Use / gather / go | Click it, or press E when the prompt shows | Tap it, or tap the prompt |
 | Tools | 1 hand · 2 broom · 3 scrub brush · 4 cloth · 5 scraper | Toolbelt at the bottom |
 | Scrub | Hold and drag over grime | Press and drag |
@@ -151,6 +183,9 @@ static/
   js/game/drawn_colonist.js  the colonist modelled in Blender: loads his or her model, colours, shapes
                           and poses it, and falls back to the classic figure (makeHuman) for looks it
                           can't show yet (a hat, a scarf, the work vest)
+  js/game/colonist_paint.js  painted cel shading for colonists' skin, hair and clothes
+  js/game/colonist_stride.js  the walk and run: planted feet, heel-to-toe roll, shoulder turn
+  js/game/face_options.js  makeup and facial hair presets
   js/vendor/three.min.js  three.js r187 (MIT, see three-LICENSE.txt), bundled so it works offline
   js/vendor/loaders, utils  three.js r187's glTF loader and its helpers, imports pointed at three.min.js
   art/colonist/colonist.glb, colonist-female.glb  the exported colonists, each with all twelve
@@ -168,6 +203,8 @@ tests/                    python3 -m unittest discover -s tests
 Design rules the code enforces: the server owns everything durable (balances, items, dirt, trust, bonds) and the browser only renders and proposes. All writes go through one lock and one transaction, so credit and items can't be duplicated. Rewards credit once through an append-only ledger. World time only advances during active household play. Creature behaviour runs on one "scene host" browser per scene and is published to the others; the server validates what creatures did (it won't accept "ate from your hand" unless you really held fruit out).
 
 Run the Python tests with `python3 -m unittest discover -s tests` and the browser UI checks with `node --test tests/*.mjs`. `STARSTEAD_DEBUG=1` enables a test-only `g_debug` action used by browser playtests; leave it off for real play.
+
+The careful walk adapts the foot roll and weight-transfer timing from [Walk Cycle by Zuendholz](http://www.blendswap.com/blends/view/2921) for the Starstead avatars. The original animation is licensed under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
 
 Decisions made for this slice (the design doc listed them as open): browser game on a home-network Python server; the 4 AM reset in the household's time zone; a planetary day of about 17 real minutes of active play with short nights; scenes are 3D with ground coordinates at 40 units to the metre (homestead and Fernwild 1000×800, the cottage room 480×340); grime stored as coarse cells per surface; creature simulation hosted by one browser per scene.
 

@@ -1,5 +1,6 @@
 // Ink and cel color in drawing units. The crown is 124 units above the soles.
 import { shade } from "./colors.js";
+import { faceOption } from "./face_options.js";
 
 export const CEL_HEIGHT = 124;
 export const COLONIST_HEIGHT = 73;
@@ -39,6 +40,52 @@ function mark(ctx, d, color = INK, width = 0.55) {
 function oval(ctx, x, y, rx, ry, fill) {
   ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, TAU);
   ctx.fillStyle = fill; ctx.fill();
+}
+
+function drawFaceOption(ctx, option, { near, far, mouth, chin, jaw, lipThickness }) {
+  if (!option) return;
+  ctx.save();
+  if (option.beard === 0) {
+    const alpha = ctx.globalAlpha;
+    ctx.globalAlpha = alpha * option.strength * 0.60;
+    for (const [x, side] of [[near, 1], [far, -1]]) {
+      if (x === null) continue;
+      oval(ctx, x, -2.48, 1.42, 0.43, option.eye);
+      oval(ctx, x + side * 0.57, 1.05, 1.52, 0.66, option.cheek);
+    }
+    ctx.globalAlpha = alpha * option.strength * 0.78;
+    oval(ctx, mouth, 5.34 + lipThickness * 0.12, 1.52, 0.54 + lipThickness * 0.30, option.lip);
+  } else {
+    ctx.globalAlpha *= option.beard === 1 ? 0.43 : 0.94;
+    const hair = option.hair;
+    ctx.save();
+    if (option.beard === 4) ctx.translate(0, -0.22);
+    shape(ctx, `M${mouth - 1.87} 4.62 C${mouth - 1.4} 4.02 ${mouth - 0.8} 3.6 ${mouth} 3.95
+      C${mouth + 0.8} 3.6 ${mouth + 1.4} 4.02 ${mouth + 1.87} 4.62
+      Q${mouth + 1.98} 4.93 ${mouth + 1.69} 4.93 Q${mouth + 0.77} 4.7 ${mouth} 4.52
+      Q${mouth - 0.77} 4.7 ${mouth - 1.69} 4.93 Q${mouth - 1.98} 4.93 ${mouth - 1.87} 4.62 Z`, hair, 0);
+    ctx.restore();
+    if (option.beard === 3) oval(ctx, chin, 7.6, 1.60, 1.38, hair);
+    if (option.beard >= 3) {
+      ctx.lineCap = "round";
+      for (const side of [-1, 1]) {
+        const edge = chin + side * (option.beard === 4 ? 2.11 : 1.18);
+        mark(ctx, `M${mouth + side * 1.65} 4.43 Q${mouth + side * 2.40} 4.73 ${mouth + side * 2.25} 5.58 Q${mouth + side * 2.12} 6.36 ${edge} 7.15`, hair, 0.70);
+      }
+    }
+    if (option.beard === 4 || option.beard === 1) {
+      const spread = jaw * 0.59;
+      const edge = option.beard === 4 ? 5.45 : 3.55;
+      const fade = ctx.createLinearGradient(0, edge - 0.20, 0, 9.25);
+      fade.addColorStop(0, "transparent"); fade.addColorStop(0.54, hair);
+      fade.addColorStop(0.88, hair); fade.addColorStop(1, "transparent");
+      shape(ctx, `M${chin - jaw} ${edge} C${chin - jaw + 0.75} 5.65 ${chin - spread} 6.14 ${chin} 6.22
+        C${chin + spread} 6.14 ${chin + jaw - 0.75} 5.65 ${chin + jaw} ${edge}
+        C${chin + jaw + 0.48} 7.04 ${chin + spread} 9.23 ${chin} 9.18
+        C${chin - spread} 9.23 ${chin - jaw - 0.48} 7.04 ${chin - jaw} ${edge} Z`, fade, 0);
+    }
+  }
+  ctx.restore();
 }
 
 function drawHair(ctx, style, color, turn, back, skin) {
@@ -92,6 +139,9 @@ function drawHead(ctx, look, turn, back, skin, hair) {
   const nose = ((look.nose ?? 50) - 50) * 0.037;
   const eye = ((look.eyes ?? 50) - 50) * 0.024;
   const brow = ((look.brow_height ?? 50) - 50) * 0.024;
+  const mouthShape = ((look.mouth_shape ?? 50) - 50) / 50;
+  const lipThickness = ((look.lip_thickness ?? 50) - 50) / 50;
+  const iris = look.iris || "#6a4a30";
   const length = 1 + ((look.face_length ?? 50) - 50) * 0.0023;
   const style = look.style || "short";
   const dark = shade(skin, -0.24), light = shade(skin, 0.22);
@@ -107,20 +157,30 @@ function drawHead(ctx, look, turn, back, skin, hair) {
     shape(ctx, `M-7.6 -3 Q-4 -5 ${fx - 4.1} -2.5 Q${fx - 6.0} 1 ${chin - 2.8} 4.7
       L${chin + 3.8} 7.4 Q${chin} 11 ${chin - jaw * 0.56} 8.5 Q-5 7 -7 2 Z`, dark, 0);
     shape(ctx, `M${fx - 1.9} -4 L${fx + 1.2} -4 ${fx + 1.65 + nose} 0.8 ${fx + 0.5} 1.2 Z`, light, 0);
+    const nx = Math.min(near, 7.3), far = fx - (3.4 + eye) * (1 - turn * 0.53);
+    const mouth = chin + fx * 0.32;
+    drawFaceOption(ctx, faceOption(look), { near: nx, far: turn < 0.92 ? far : null, mouth, chin, jaw, lipThickness });
     if (turn < 0.92) {
-      const far = fx - (3.4 + eye) * (1 - turn * 0.53);
       mark(ctx, `M${far - 1.65} ${-3.7 - brow} Q${far} ${-4.6 - brow} ${far + 1.5} ${-3.9 - brow}
         M${far - 1.35} -1.85 Q${far} -2.9 ${far + 1.35} -1.75`);
-      oval(ctx, far + 0.2, -1.9, 0.46, 0.63, INK);
+      oval(ctx, far + 0.2, -1.9, 0.44, 0.44, iris);
+      oval(ctx, far + 0.2, -1.9, 0.23, 0.23, INK);
     }
-    const nx = Math.min(near, 7.3);
     mark(ctx, `M${nx - 1.7} ${-4 - brow} Q${nx} ${-4.8 - brow} ${nx + 1.5} ${-4.1 - brow}
       M${nx - 1.5} -2 Q${nx} -3 ${nx + 1.35} -1.9
-      M${fx + 1.4 + nose * 0.6} 1.9 l-1.25 0.32
-      M${chin + fx * 0.32 - 1.8} 5.1 q1.65 0.55 3.15 -0.25`);
-    oval(ctx, nx + 0.22, -2, 0.54, 0.71, INK);
+      M${fx + 1.4 + nose * 0.6} 1.9 l-1.25 0.32`);
+    const cornerLift = 0.52 * mouthShape;
+    mark(ctx, `M${mouth - 1.8} ${5.1 - cornerLift} q1.65 ${0.55 + cornerLift * 2} 3.15 -0.25`, INK, 0.55 * (1 + lipThickness * 0.52));
+    oval(ctx, nx + 0.22, -2, 0.50, 0.50, iris);
+    oval(ctx, nx + 0.22, -2, 0.26, 0.26, INK);
     mark(ctx, `M${nx - 1.35} -0.15 q0.9 0.4 1.85 -0.05 M${chin - 0.5} 6.75 q1 0.42 2.05 -0.2`, dark, 0.42);
-    shape(ctx, "M-6.7 -3 Q-10 -4 -9 -0.5 Q-8 3 -6.2 2.5", skin, 0.7);
+    ctx.save();
+    const earScale = 1 + ((look.ear_size ?? 50) - 50) * 0.0048;
+    const earShape = ((look.ear_shape ?? 50) - 50) / 50;
+    ctx.translate(-6.2, -0.5 - ((look.ear_position ?? 50) - 50) * 0.014);
+    ctx.scale(earScale, earScale);
+    shape(ctx, `M-.5 -2.5 Q${-3.8 - 0.45 * earShape} ${-3.5 - 0.46 * earShape} -2.8 0 Q-1.8 3.5 0 3`, skin, 0.7);
+    ctx.restore();
     mark(ctx, "M-8 -1.8 Q-7 -2.1 -7 0.7", dark, 0.7);
     const bangs = {
       short: "L7 -6 4 -6 4 -8 1 -6 -1 -7 -5 -4",

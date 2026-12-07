@@ -13,6 +13,9 @@ import * as THREE from "../vendor/three.min.js";
 import { GLTFLoader } from "../vendor/loaders/GLTFLoader.js";
 import { clone as cloneSkinned } from "../vendor/utils/SkeletonUtils.js";
 import * as M from "./models3d.js";
+import { colonistPaint, paintClassicColonist } from "./colonist_paint.js";
+import { faceOption } from "./face_options.js";
+import { makeStrideTorso, poseStride, strideLeg } from "./colonist_stride.js";
 
 const MODEL_URLS = {
   male: new URL("../../art/colonist/colonist.glb", import.meta.url).href,
@@ -21,12 +24,13 @@ const MODEL_URLS = {
 const HAND_SCALE = 0.8;        // the base mesh's hands are big for a figure this size
 const GRIP = 2.4;               // from the wrist to where a tool sits in the palm
 const TROUSERS = { work: "#484f55", patched: "#555c54", trail: "#76634e" };
-const FIXED = { Undershirt: "#efe3c8", Sclera: "#f2ece0", Pupil: "#1e1712",
+const FIXED = { Undershirt: "#e4d4b8", Sclera: "#d7c6af", Pupil: "#1e1712",
   Brass: "#ae9571", Sole: "#372f26", Laces: "#ac9374" };
 const FACE_PARTS = new Set(["Sclera", "Iris", "Pupil", "Brows", "Lips"]);
 // the Me page's face and body sliders: each is a shape on the model, at full strength when the
 // slider is at 100 and reversed at 0 (50 is the figure as modelled)
-const SLIDERS = ["face_width", "face_length", "jaw", "nose", "nose_width", "eyes", "brow_height", "build", "shoulders", "hips"];
+const SLIDERS = ["face_width", "face_length", "jaw", "nose", "nose_width", "eyes", "brow_height", "mouth_shape", "lip_thickness",
+  "ear_position", "ear_shape", "ear_size", "build", "shoulders", "hips"];
 const FOOT_LEVEL = 0.7;         // how much the feet stay level while the shins swing and lean
 /** The classic figure's eye height, and the drawn man's: portraits are framed for it. */
 export const EYE_Y = 66.1;
@@ -141,10 +145,26 @@ function prepare(scene) {
     armShift[s] = new THREE.Vector3(s === "L" ? 1 : -1, 0, 0).applyMatrix3(toLocal);
   });
   const face = notes.face_far?.length === 13 ? notes.face_far : null;
-  let skinFar = null;
-  scene.traverse((o) => { if (o.isMesh && o.material.name === "Skin") skinFar = roundedFace(o.geometry, face); });
+  let skinFar = null, eyeX = 1.5, lip;
+  scene.traverse((o) => {
+    if (!o.isMesh) return;
+    if (o.material.name === "Skin") skinFar = roundedFace(o.geometry, face);
+    if (o.material.name === "Iris") {
+      const p = o.geometry.attributes.position;
+      let sum = 0;
+      for (let i = 0; i < p.count; i++) sum += Math.abs(p.getX(i));
+      eyeX = sum / p.count;
+    }
+    if (o.material.name === "Lips") {
+      o.geometry.computeBoundingBox();
+      lip = o.geometry.boundingBox;
+    }
+  });
+  const eyeY = notes.eye_y || EYE_Y;
+  const mouth = lip?.getCenter(new THREE.Vector3());
+  const faceFrame = mouth ? [eyeX, eyeY, mouth.y, mouth.z, lip.max.x] : null;
   return { scene, restWorld, restPos, parentWorld, order, armFix, skinFar, armShift,
-    shoulderShift: notes.shoulder_shift || 0, eyeY: notes.eye_y || EYE_Y };
+    shoulderShift: notes.shoulder_shift || 0, eyeY, faceFrame };
 }
 
 // At game distance the face's small shapes (nose, eye sockets, cheeks) are a few pixels across,
@@ -181,7 +201,7 @@ function darker(tint, amount) {
 }
 
 function lipsFor(skin) {
-  return "#" + new THREE.Color(darker(skin, 0.84)).lerp(new THREE.Color("#b5523c"), 0.22).getHexString();
+  return "#" + new THREE.Color(darker(skin, 0.52)).lerp(new THREE.Color("#603024"), 0.24).getHexString();
 }
 
 function clearSlot(group) {
@@ -211,25 +231,33 @@ export function makeDrawnColonist(look) {
       o.userData.part = o.material.name;
       o.frustumCulled = false;          // the skeleton moves the mesh away from its rest bounds
       o.castShadow = !FACE_PARTS.has(o.userData.part);
-      o.receiveShadow = true;
-      // the cream undershirt in the collar opening reads as a clerical collar at this size
-      if (o.userData.part === "Undershirt") o.visible = false;
+      o.receiveShadow = !FACE_PARTS.has(o.userData.part) && o.userData.part !== "Hair";
+      // Eyes, lips and brows are colored marks at this scale. Outlining each small mesh
+      // separately makes halos around the eyes and breaks the mouth into dots.
+      o.userData.noInk = FACE_PARTS.has(o.userData.part);
       meshes.push(o);
     }
   });
   bones.Hand_L.scale.setScalar(HAND_SCALE);
   bones.Hand_R.scale.setScalar(HAND_SCALE);
   const armRest = { L: bones.UpperArm_L.position.clone(), R: bones.UpperArm_R.position.clone() };
+  const skin = meshes.find((m) => m.userData.part === "Skin"), skinNear = skin?.geometry;
+  let skinPaint, smallSkinPaint;
   let spread = 0;                // how far the arms hang out from a fuller body or wider hips
 
   // Joints to pose, laid out like the classic figure's: each turns about the figure's own axes
   // and carries the joints below it. pose() copies them onto the skeleton.
-  const P = src.restPos, joint = (parent, position) => {
+  const P = src.restPos;
+  // Measured in game units relative to the ankle: sole height, heel and toe.
+  const boot = bodyOf(look) === "female" ? [-2.61, -1.95, 6.86] : [-2.83, -2.77, 7.38];
+  const { pivot: torso, upper } = makeStrideTorso(body, P.Spine);
+  const joint = (parent, position) => {
     const o = new THREE.Object3D(); o.position.copy(position); parent.add(o); return o;
   };
   R.shoulderMounts = []; R.shoulders = []; R.elbows = []; R.hands = []; R.hips = []; R.knees = [];
+  R.strideLegs = [];
   for (const s of ["R", "L"]) {                  // index 0 is the figure's -x side, as in makeHuman
-    const mount = joint(body, P[`UpperArm_${s}`]);
+    const mount = joint(upper, P[`UpperArm_${s}`]);
     const shoulder = joint(mount, new THREE.Vector3());
     const elbow = joint(shoulder, new THREE.Vector3(0, -P[`UpperArm_${s}`].distanceTo(P[`Forearm_${s}`]), 0));
     const hand = joint(elbow, new THREE.Vector3(0, -P[`Forearm_${s}`].distanceTo(P[`Hand_${s}`]), 0));
@@ -237,8 +265,9 @@ export function makeDrawnColonist(look) {
     const hip = joint(joint(body, P[`Thigh_${s}`]), new THREE.Vector3());
     R.hips.push(hip);
     R.knees.push(joint(hip, new THREE.Vector3(0, -P[`Thigh_${s}`].distanceTo(P[`Shin_${s}`]), 0)));
+    R.strideLegs.push(strideLeg(P[`Thigh_${s}`], P[`Shin_${s}`], P[`Foot_${s}`], ...boot));
   }
-  R.head = joint(body, P.Head);
+  R.head = joint(upper, P.Head);
   R.toolSlot = new THREE.Group();
   R.toolSlot.position.y = R.hands[1].position.y - GRIP * HAND_SCALE;
   R.elbows[1].add(R.toolSlot);
@@ -253,18 +282,23 @@ export function makeDrawnColonist(look) {
   for (const name of src.order) { turn[name] = new THREE.Quaternion(); current[name] = new THREE.Quaternion(); }
   const still = new THREE.Quaternion(), qa = new THREE.Quaternion();
   const sides = [["R", 0], ["L", 1]];
-  const pose = () => {
+  const torsoBones = ["Spine", "Chest", "Shoulder_R", "Shoulder_L"];
+  const pose = (walking) => {
+    const posture = torso.quaternion;
+    for (const name of torsoBones) turn[name].copy(posture);
     for (const [s, i] of sides) {
       const sh = R.shoulders[i].quaternion, el = R.elbows[i].quaternion;
-      turn[`UpperArm_${s}`].copy(sh).multiply(src.armFix[`UpperArm_${s}`]);
-      turn[`Forearm_${s}`].copy(sh).multiply(el).multiply(src.armFix[`Forearm_${s}`]);
-      turn[`Hand_${s}`].copy(sh).multiply(el).multiply(src.armFix[`Hand_${s}`]);
+      turn[`UpperArm_${s}`].copy(posture).multiply(sh).multiply(src.armFix[`UpperArm_${s}`]);
+      turn[`Forearm_${s}`].copy(posture).multiply(sh).multiply(el).multiply(src.armFix[`Forearm_${s}`]);
+      turn[`Hand_${s}`].copy(posture).multiply(sh).multiply(el).multiply(R.hands[i].quaternion).multiply(src.armFix[`Hand_${s}`]);
       turn[`Thigh_${s}`].copy(R.hips[i].quaternion);
       turn[`Shin_${s}`].copy(R.hips[i].quaternion).multiply(R.knees[i].quaternion);
-      turn[`Foot_${s}`].copy(turn[`Shin_${s}`]).slerp(still, FOOT_LEVEL);
+      const foot = turn[`Foot_${s}`];
+      if (walking) foot.setFromAxisAngle(axisX, R.strideLegs[i].toe);
+      else foot.copy(turn[`Shin_${s}`]).slerp(still, FOOT_LEVEL);
     }
-    turn.Head.copy(R.head.quaternion);
-    turn.Neck.copy(still).slerp(R.head.quaternion, 0.35);
+    turn.Head.copy(posture).multiply(R.head.quaternion);
+    turn.Neck.copy(posture).multiply(qa.copy(still).slerp(R.head.quaternion, 0.35));
     for (const name of src.order) {
       const bone = bones[name];
       current[name].copy(turn[name]).multiply(src.restWorld[name]);
@@ -287,7 +321,11 @@ export function makeDrawnColonist(look) {
       Brows: darker(tint === "#e8dcc2" ? skin : tint, 0.59), Lips: lipsFor(skin),
       Trousers: TROUSERS[L.trousers] || TROUSERS.work, Boots: L.boots === "riding" ? "#57412f" : "#6b4a32",
     };
-    for (const m of meshes) m.material = M.mat(colours[m.userData.part] || "#c9764a");
+    const face = faceOption(L);
+    skinPaint = colonistPaint("Skin", skin, src.faceFrame, face);
+    smallSkinPaint = colonistPaint("Skin", skin, src.faceFrame, face, true);
+    for (const m of meshes) m.material = m.userData.part === "Skin" ? (R.inkDetail === false ? smallSkinPaint : skinPaint)
+      : colonistPaint(m.userData.part, colours[m.userData.part] || jacket, src.faceFrame, face);
     for (const [name, parts] of Object.entries(hair)) for (const m of parts) m.visible = name === style;
     for (const m of meshes) {
       const shapes = m.morphTargetDictionary;
@@ -313,33 +351,28 @@ export function makeDrawnColonist(look) {
     if (t) R.toolSlot.add(t);
   };
 
-  // Close up (the Me page) the face is drawn in full; in the game it's simplified (see roundedFace).
-  const skin = meshes.find((m) => m.userData.part === "Skin"), skinNear = skin?.geometry;
+  // Small faces use a smoother surface with painted accents that survive at game scale.
   R.setInkDetail = (on) => {
-    for (const m of R.faceDetail) m.userData.noInk = !on;
-    if (skin && src.skinFar) skin.geometry = on ? skinNear : src.skinFar;
+    if (R.inkDetail === on) return;
+    R.inkDetail = on;
+    if (skin) {
+      skin.material = on ? skinPaint : smallSkinPaint;
+      if (src.skinFar) {
+        skin.geometry = on ? skinNear : src.skinFar;
+        // Keep the nose and lids in the color pass without tracing each crease in ink.
+        skin.inkGeometry = src.skinFar;
+      }
+    }
   };
 
-  // The same moves as the classic figure, joint for joint.
   const q = new THREE.Quaternion(), down = new THREE.Vector3(0, -1, 0), v = new THREE.Vector3();
+  const axisX = new THREE.Vector3(1, 0, 0);
   let travel = 0;
-  R.animate = (s) => {
+  R.animate = (s, scale = 1) => {
     travel += ((s.moving ? 1 : 0) - travel) * 0.22;
-    const mv = travel, ph = s.phase || 0, t = s.time || 0, act = s.act;
-    const swing = mv * Math.sin(ph) * (s.slow ? 0.27 : 0.48);
+    const t = s.time || 0, act = s.act;
+    const walking = poseStride(R, torso, s, travel, spread, scale);
     let crouch = 0;
-    R.hips[0].rotation.set(-swing, 0, 0); R.hips[1].rotation.set(swing, 0, 0);
-    R.knees[0].rotation.x = mv * Math.max(0, Math.sin(ph + 0.8)) * 0.75;
-    R.knees[1].rotation.x = mv * Math.max(0, Math.sin(ph + 0.8 + Math.PI)) * 0.75;
-    for (const i of [0, 1]) {
-      const side = i ? 1 : -1;
-      const breathe = (1 - mv) * Math.sin(t * 1.7 + side) * 0.02;
-      R.shoulders[i].rotation.set(-side * swing * 0.72 + 0.04 * (1 - mv), 0, side * (0.12 + spread + breathe));
-      R.elbows[i].rotation.set(-0.3 - mv * (0.1 - side * Math.sin(ph) * 0.055), 0, 0);
-    }
-    body.position.y = mv * (Math.abs(Math.sin(ph)) * 0.85 - 0.55);
-    body.rotation.set(mv * 0.035, 0, -mv * Math.sin(ph) * 0.02);
-    R.head.rotation.set(0, mv * Math.sin(ph) * 0.025, -body.rotation.z * 0.64);
     if (act === "gather") {
       crouch = 7;
       for (const i of [0, 1]) { R.hips[i].rotation.x = -1.0; R.knees[i].rotation.x = 1.7; }
@@ -372,7 +405,7 @@ export function makeDrawnColonist(look) {
     body.position.y -= crouch;
     R.toolSlot.visible = !!(R.toolKind && R.toolKind !== "hand" && !(act === "scrub" && s.longReach));
     R.fruit.visible = act === "offer";
-    pose();
+    pose(walking);
   };
 
   R.dispose = () => {
@@ -418,8 +451,12 @@ export function makeColonist(look) {
   W.setLook = (look) => {
     W.look = look || {};
     if (typeof window !== "undefined") loadDrawnColonist(W.look.gender);
+    const old = W.figure, previousLook = old?.lookKey;
     use(colonistKind(W.look));
     W.figure.setLook(W.look);
+    if (W.kind === "classic" && addressChoice() !== "classic" && (W.figure !== old || W.figure.lookKey !== previousLook)) {
+      paintClassicColonist(W.figure);
+    }
     // on the outer root, so a point the game turns into this figure's own terms (the cleaning
     // reach) comes out in the figure's unscaled units
     const tall = heightScale(W.look);
@@ -427,8 +464,12 @@ export function makeColonist(look) {
     W.eyeY = (W.kind === "drawn" ? W.figure.eyeY : EYE_Y) * tall;
   };
   W.setTool = (kind) => { W.toolKind = kind; W.figure.setTool(kind); };
-  W.setInkDetail = (on) => { W.inkDetail = on; W.figure.setInkDetail?.(on); };
-  W.animate = (s) => W.figure.animate(s);
+  W.setInkDetail = (on) => {
+    if (W.inkDetail === on) return;
+    W.inkDetail = on;
+    W.figure.setInkDetail?.(on);
+  };
+  W.animate = (s) => W.figure.animate(s, root.scale.y);
   W.dispose = () => { root.removeFromParent(); if (W.figure) releaseFigure(W.figure); W.figure = null; };
   W.setLook(W.look);
   return W;

@@ -82,6 +82,7 @@ varying vec2 vUv;
 uniform sampler2D tColor, tDepth, tNormal, tDepthN, tPaper;
 uniform vec2 res, anchor;
 uniform float near, far, lineScale, seed, boil, exposure, inkAmt, paperAmt, inkFadeNear, inkFadeFar, warmth, night, depthScale;
+uniform float foldAmt, wobbleAmt, bust;
 uniform vec3 ink;
 float lin(float d){ return near + d * (far - near); }
 float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -98,7 +99,7 @@ void main(){
   // a hand-drawn line wobbles a little, and re-draws itself a few times a second (the "boil")
   float s = seed * boil;
   vec2 wob = vec2(noise(sp / 21.0 + s * 7.31), noise(sp / 21.0 + 41.7 + s * 3.97)) - 0.5;
-  vec2 uv = vUv + wob * px * 1.7 * lineScale;
+  vec2 uv = vUv + wob * px * 1.7 * lineScale * wobbleAmt;
   // pressure: lines swell and thin along their length
   float press = 0.55 + 0.95 * noise(sp / 70.0 + 13.0 + s * 0.5);
   float rS = 1.9 * lineScale * press;       // silhouettes: the heaviest line
@@ -119,7 +120,7 @@ void main(){
   crease = max(crease, 1.0 - dot(nC, nrm(uv - q1)));
   crease = max(crease, 1.0 - dot(nC, nrm(uv + q2)));
   crease = max(crease, 1.0 - dot(nC, nrm(uv - q2)));
-  float fold = smoothstep(0.2, 0.5, crease) * 0.85;
+  float fold = smoothstep(0.2, 0.5, crease) * 0.85 * foldAmt;
   float line = max(sil, fold);
   // nothing drawn here in the line pass (sky), or something un-inked in front (painted cards, glass)
   float dMain = lin(texture2D(tDepth, vUv).r);
@@ -140,6 +141,14 @@ void main(){
   col *= 1.0 + paper * paperAmt * 2.0;
   // a slight darkening just inside the lines, where the brush laid paint against the ink
   col = mix(col, ink, line * 0.92);
+  if (bust > 0.0) {
+    vec2 p = (vUv - vec2(0.50, 0.26)) * vec2(2.5, 1.37);
+    float glow = exp(-dot(p, p) * 1.8);
+    vec3 backdrop = mix(vec3(0.013, 0.006, 0.004), vec3(0.25, 0.078, 0.031), glow);
+    backdrop *= 1.0 + 0.28 * paper;
+    float edge = 1.0 - smoothstep(0.015, 0.15, vUv.y);
+    col = mix(col, backdrop, max(step(far - 1.0, dMain), edge) * bust);
+  }
   vec2 v = vUv - 0.5;
   col *= 1.0 - dot(v, v) * 0.26;
   gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
@@ -168,6 +177,7 @@ export class InkPass {
         res: { value: new THREE.Vector2(1, 1) }, anchor: { value: new THREE.Vector2() }, near: { value: 10 }, far: { value: 9000 }, lineScale: { value: 1 },
         seed: { value: 0 }, boil: { value: 0 }, exposure: { value: 1 }, inkAmt: { value: 1 }, paperAmt: { value: 0.09 },
         inkFadeNear: { value: 3000 }, inkFadeFar: { value: 4200 }, warmth: { value: 1 }, night: { value: 0 }, depthScale: { value: 1 },
+        foldAmt: { value: 1 }, wobbleAmt: { value: 1 }, bust: { value: 0 },
         ink: { value: new THREE.Color("#2e1f26") },
       },
     });
@@ -175,6 +185,7 @@ export class InkPass {
     this.quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     this.quadScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.mat));
     this.hidden = [];
+    this.smoothed = [];
     this.clearColor = new THREE.Color(0.5, 0.5, 1);
   }
 
@@ -198,8 +209,17 @@ export class InkPass {
     r.render(scene, camera);
     // line pass: only inked models, as surface directions
     const hidden = this.hidden; hidden.length = 0;
+    const smoothed = this.smoothed; smoothed.length = 0;
     scene.traverse((o) => {
-      if ((o.isMesh || o.isPoints || o.isLine || o.isSprite) && o.visible && !(o.isMesh && inkable(o))) { o.visible = false; hidden.push(o); }
+      if (!o.visible) return;
+      if (o.isMesh && inkable(o)) {
+        if (o.inkGeometry && o.inkGeometry !== o.geometry) {
+          smoothed.push(o, o.geometry);
+          o.geometry = o.inkGeometry;
+        }
+      } else if (o.isMesh || o.isPoints || o.isLine || o.isSprite) {
+        o.visible = false; hidden.push(o);
+      }
     });
     const fog = scene.fog, bg = scene.background;
     scene.overrideMaterial = this.normalMat; scene.fog = null; scene.background = null;
@@ -211,6 +231,7 @@ export class InkPass {
     scene.overrideMaterial = null; scene.fog = fog; scene.background = bg;
     r.setClearColor(prevClear, prevAlpha);
     for (const o of hidden) o.visible = true;
+    for (let i = 0; i < smoothed.length; i += 2) smoothed[i].geometry = smoothed[i + 1];
     U.tColor.value = this.rt.texture; U.tDepth.value = this.rt.depthTexture;
     U.tNormal.value = this.rtN.texture; U.tDepthN.value = this.rtN.depthTexture;
     U.near.value = camera.near; U.far.value = camera.far;

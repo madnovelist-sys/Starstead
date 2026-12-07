@@ -85,3 +85,28 @@ test("a fence-blocked feeder does not stop a hungry companion from following its
   assert.equal(c.beh, "follow");
   assert.equal(c.target.follow, 1);
 });
+
+test("only running can startle a wild sailback", () => {
+  const { creatures: sim } = makeGame(), c = sim.list.get("gold");
+  c.rec = { ...info, owner: null };
+  c.drives.hunger = 0.2;
+  const ctx = { minutes: 640, cmds: [], range: [600, 650, 20, 20] };
+  const visitor = { id: 2, x: 590, y: 650, vx: 50, vy: 0, moving: true, slow: true };
+  for (let i = 0; i < 8; i++) sim.think(c, [visitor], ctx);
+  assert.equal(c.drives.fear, 0);
+  assert.deepEqual(sim.events, []);
+  sim.think(c, [{ ...visitor, vx: 118, slow: false }], ctx);
+  assert.equal(c.beh, "flee");
+  assert.deepEqual(sim.events, [{ cid: "gold", type: "startled", by: 2 }]);
+});
+
+test("running past another player's pet does not startle it", () => {
+  const { creatures: sim } = makeGame(), c = sim.list.get("gold");
+  c.drives.hunger = 0.2;
+  const ctx = { minutes: 640, cmds: [], range: [600, 650, 20, 20] };
+  const runner = { id: 2, x: 590, y: 650, vx: 118, vy: 0, moving: true, slow: false };
+  for (let i = 0; i < 8; i++) sim.think(c, [runner], ctx);
+  assert.equal(c.drives.fear, 0);
+  assert.notEqual(c.beh, "flee");
+  assert.deepEqual(sim.events, []);
+});

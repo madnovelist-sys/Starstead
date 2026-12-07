@@ -11,6 +11,7 @@ import { View3D } from "./view3d.js";
 import * as G from "./buildgeo.js";
 import { BuildMode } from "./buildmode.js";
 import { netSample, netFollow, routeAhead } from "./netsmooth.js";
+import { strideDistancePerRadian } from "./colonist_stride.js";
 
 const WORKSHOP_ART = "/art/illustrated-workshop.jpg";
 
@@ -62,7 +63,6 @@ export class Game {
     this.zoomOutdoor = 1.35;
     this.zoomIndoor = 1.7;
     this.showDirt = false;
-    this.soft = false;
     this.keys = new Set();
     this.queue = Promise.resolve();
     this.praiseUntil = 0;
@@ -186,8 +186,8 @@ export class Game {
   /** Indoors and outdoors keep their own zoom; rooms sit closer by default. */
   get zoom3d() { return this.scene?.outdoor === false ? this.zoomIndoor : this.zoomOutdoor; }
   set zoom3d(v) {
-    if (this.scene?.outdoor === false) this.zoomIndoor = clamp(v, 1.2, 3.2);
-    else this.zoomOutdoor = clamp(v, 0.7, 2.4);
+    if (this.scene?.outdoor === false) this.zoomIndoor = clamp(v, 1.2, 3.8);
+    else this.zoomOutdoor = clamp(v, 0.7, 3.8);
   }
   scaleAt(y) { return this.is3d ? 1 : depthScale(this.scene, y); }
   walkableFor(x, y) {
@@ -1118,7 +1118,6 @@ export class Game {
     switch (a) {
       case "close": this.hud.close(); break;
       case "tool": this.setTool(d.tool); break;
-      case "soft": this.soft = !this.soft; break;
       case "interact": if (this.nearby) this.goInteract(this.nearby); break;
       case "creature": this.hud.open("creature", d.cid); break;
       case "cancel": this.placing = null; this.tossing = null; break;
@@ -1346,7 +1345,8 @@ export class Game {
     if (K.has("d") || K.has("arrowright")) vx += 1;
     if (K.has("w") || K.has("arrowup")) vy -= 1;
     if (K.has("s") || K.has("arrowdown")) vy += 1;
-    m.slow = K.has("shift") || this.soft;
+    // Shift changes the pace of keyboard movement. Click routes use the careful walk.
+    m.slow = !K.has("shift") || (!vx && !vy);
     const s = this.scaleAt(m.y);
     const speed = this.is3d ? (m.slow ? 50 : 118) : (m.slow ? 58 : 150) * (0.4 + 0.6 * s);
     let moved = false;
@@ -1383,7 +1383,7 @@ export class Game {
       }
       if (this.is3d && (!this.stroke || m.act !== "scrub")) m.yaw = Math.atan2(m.vx, m.vy);
       const before = Math.floor(m.phase / Math.PI);
-      m.phase += (Math.hypot(m.vx, m.vy) * dt) / (this.is3d ? 9.5 : 11 * Math.max(0.5, s));
+      m.phase += (Math.hypot(m.vx, m.vy) * dt) / (this.is3d ? strideDistancePerRadian(m.slow) : 11 * Math.max(0.5, s));
       if (Math.floor(m.phase / Math.PI) !== before) this.audio.step(this.scene.ground, before % 2 === 0);
     }
     if (m.act) m.actT = (m.actT || 0) + dt;
@@ -1408,7 +1408,7 @@ export class Game {
       const sp = Math.hypot(p.vx, p.vy);
       if (sp > 6 && p.act !== "scrub") {
         if (Math.abs(p.vx) > Math.abs(p.vy) * 0.85) { p.dir = "side"; p.facing = p.vx > 0 ? 1 : -1; } else p.dir = p.vy > 0 ? "front" : "back";
-        p.phase += (sp * dt) / (this.is3d ? 9.5 : 11 * Math.max(0.5, this.scaleAt(p.y)));
+        p.phase += (sp * dt) / (this.is3d ? strideDistancePerRadian(p.slow !== false) : 11 * Math.max(0.5, this.scaleAt(p.y)));
         p.yaw = Math.atan2(p.vx, p.vy);
       } else if (p.act === "scrub" && p.reachX != null) { p.dir = "side"; p.facing = p.reachX > p.x ? 1 : -1; p.yaw = Math.atan2(p.reachX - p.x, p.reachY - p.y); }
       else { if (p.facingNet) p.facing = p.facingNet; if (p.yawNet != null) p.yaw = p.yawNet; }
