@@ -1,4 +1,6 @@
-# Starstead 1.0 (alpha 34) · Hand-drawn
+# Starstead 1.0 (alpha 35) · Hand-drawn
+
+**New in alpha 35 (try it on).** In **Me → Earned extras**, press **Try on** to see the Starlight scarf or the Wayfarer hat on your colonist before you've earned it. It's only in the preview: to keep it, finish the extra-credit tasks it needs. Press **Take off**, or leave the page, to put it back.
 
 **New in alpha 34 (hat, scarf and work vest).** The Wayfarer hat, the Starlight scarf and the work vest are now part of the new colonist. Under the hat, hair tucks into the crown and still shows below the brim, with every hairstyle. The scarf is now night blue with gold stripes, and long hair lies over it. The vest goes over a cream shirt. Wearing the glowmoth no longer switches you back to the old figure.
 
