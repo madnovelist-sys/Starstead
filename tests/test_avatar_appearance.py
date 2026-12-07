@@ -52,6 +52,23 @@ class AvatarAppearanceTests(unittest.TestCase):
         live = self.h.act("Pete", "play_start")["enter"]["live"]["others"]
         self.assertEqual(live[0]["appearance"]["gender"], "female")
 
+    def test_body_shape_sliders_are_saved_and_older_looks_start_in_the_middle(self):
+        st = self.h.st
+        with st.tx():
+            player = W.player(st, self.member)
+            for key in ("height", "build", "shoulders", "hips"):
+                player["appearance"].pop(key, None)
+            player["appearance"]["jaw"] = 70
+            W.save_player(st, self.member, player)
+        st.__dict__["_players"] = {}
+        look = self.h.state("Pete")["me"]["player"]["appearance"]
+        self.assertEqual([look[k] for k in ("height", "build", "shoulders", "hips", "jaw")], [50, 50, 50, 50, 70])
+        self.h.act("Pete", "appearance", height=12, build=88, shoulders=0, hips=100)
+        self.h.act("Pete", "appearance", height=140, build="60")          # out of range or not a number: ignored
+        st.__dict__["_players"] = {}
+        entered = self.h.act("Pete", "play_start")["enter"]["player"]["appearance"]
+        self.assertEqual([entered[k] for k in ("height", "build", "shoulders", "hips")], [12, 88, 0, 100])
+
     def test_older_avatar_gets_the_original_body_option(self):
         st = self.h.st
         with st.tx():
@@ -62,3 +79,23 @@ class AvatarAppearanceTests(unittest.TestCase):
         st.__dict__["_players"] = {}
         look = self.h.state("Pete")["me"]["player"]["appearance"]
         self.assertEqual((look["gender"], look["style"], look["face_width"]), ("male", "side-part", 63))
+
+    def test_eyes_brows_nose_width_and_bald_are_saved_and_older_looks_get_the_usual_ones(self):
+        st = self.h.st
+        with st.tx():
+            player = W.player(st, self.member)
+            for key in ("iris", "brows", "nose_width"):
+                player["appearance"].pop(key, None)
+            W.save_player(st, self.member, player)
+        st.__dict__["_players"] = {}
+        look = self.h.state("Pete")["me"]["player"]["appearance"]
+        self.assertEqual((look["iris"], look["brows"], look["nose_width"]), ("#6a4a30", "soft", 50))
+        options = self.h.state("Pete")["appearanceOptions"]
+        self.assertIn("bald", options["style"])
+        self.assertEqual(len(options["iris"]), 6)
+        self.assertIn("Nose width", self.h.state("Pete")["appearanceSliders"].values())
+        self.h.act("Pete", "appearance", style="bald", iris="#4c7896", brows="arched", nose_width=20)
+        self.h.act("Pete", "appearance", iris="#ff00ff", brows="unibrow")        # not on offer: ignored
+        st.__dict__["_players"] = {}
+        entered = self.h.act("Pete", "play_start")["enter"]["player"]["appearance"]
+        self.assertEqual([entered[k] for k in ("style", "iris", "brows", "nose_width")], ["bald", "#4c7896", "arched", 20])

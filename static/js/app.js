@@ -536,15 +536,22 @@ class App {
     const look = this.draft || p.appearance;
     const opts = s.appearanceOptions;
     const labels = { "field-jacket": "Field jacket", "work-vest": "Canvas vest", overshirt: "Work overshirt",
-      work: "Work trousers", patched: "Patched trousers", trail: "Trail trousers", "lace-up": "Lace-up boots", riding: "Riding boots" };
+      work: "Work trousers", patched: "Patched trousers", trail: "Trail trousers", "lace-up": "Lace-up boots", riding: "Riding boots",
+      soft: "Soft arch", straight: "Straight", arched: "High arch", angled: "Angled", bushy: "Bushy", fine: "Fine" };
     const colors = { skin: ["Fair", "Warm light", "Tan", "Brown", "Deep brown"],
-      hair: ["Black", "Brown", "Auburn", "Blond", "Silver", "Slate"], jacket: ["Rust", "Teal", "Moss", "Heather", "Ochre", "Brick"] };
-    const sw = (key, label) => `<div class="label">${label}</div><div class="swatches" role="group" aria-label="${label}">${opts[key].map((color, i) =>
+      hair: ["Black", "Brown", "Auburn", "Blond", "Silver", "Slate"], jacket: ["Rust", "Teal", "Moss", "Heather", "Ochre", "Brick"],
+      iris: ["Brown", "Dark brown", "Hazel", "Green", "Blue", "Grey"] };
+    // an option the server doesn't offer (one still running older code) is left out, not an error
+    const sw = (key, label) => !opts[key] ? "" : `<div class="label">${label}</div><div class="swatches" role="group" aria-label="${label}">${opts[key].map((color, i) =>
       `<button type="button" class="swatch ${look[key] === color ? "on" : ""}" style="background:${color}" data-look="${key}" data-val="${color}" aria-pressed="${look[key] === color}" aria-label="${label} ${colors[key][i]}"></button>`).join("")}</div>`;
-    const choice = (key, label) => `<label class="field"><span>${label}</span><select class="input" data-look-choice="${key}">
+    const choice = (key, label) => !opts[key] ? "" : `<label class="field"><span>${label}</span><select class="input" data-look-choice="${key}">
       ${opts[key].map((value) => `<option value="${value}" ${value === look[key] ? "selected" : ""}>${labels[value] || (value[0].toUpperCase() + value.slice(1).replaceAll("-", " "))}</option>`).join("")}</select></label>`;
-    const sliders = Object.entries(s.appearanceSliders).map(([key, label]) => `<label class="avatar-range"><span>${label}</span>
-      <input type="range" min="0" max="100" value="${look[key]}" data-look-range="${key}"><output>${look[key]}</output></label>`).join("");
+    const BODY = ["height", "build", "shoulders", "hips"];
+    const range = ([key, label]) => `<label class="avatar-range"><span>${label}</span>
+      <input type="range" min="0" max="100" value="${look[key] ?? 50}" data-look-range="${key}"><output>${look[key] ?? 50}</output></label>`;
+    const sliders = Object.entries(s.appearanceSliders);
+    const bodySliders = sliders.filter(([key]) => BODY.includes(key)).map(range).join("");
+    const faceSliders = sliders.filter(([key]) => !BODY.includes(key)).map(range).join("");
     const cosmetics = [{ id: "", name: "None", needs: 0 }, { id: "scarf", name: "Starlight scarf", needs: 1 }, { id: "hat", name: "Wayfarer hat", needs: 3 }, { id: "glowmoth", name: "Pet glowmoth", needs: 6 }];
     const done = me.optionalDone;
     const skillNames = { restoration: "Restoration", foraging: "Foraging", crafting: "Crafting", husbandry: "Husbandry", exploration: "Exploration" };
@@ -565,7 +572,8 @@ class App {
             <label class="creator-angle"><span>Rotate preview</span><input type="range" min="-180" max="180" value="${this.avatarAngle ?? -22}" data-preview-angle></label>
             <button class="btn small primary creator-save" data-act="saveLook" ${this.draft && !this.savingLook ? "" : "disabled"}>${this.savingLook ? "Saving…" : "Save look"}</button>
           </div><div class="creator-controls">
-            <fieldset><legend>Body, face, and hair</legend>${choice("gender", "Gender")}${sw("skin", "Skin tone")}${sw("hair", "Hair color")}${choice("style", "Hairstyle")}${sliders}</fieldset>
+            <fieldset><legend>Body</legend>${choice("gender", "Gender")}${sw("skin", "Skin tone")}${bodySliders}</fieldset>
+            <fieldset><legend>Face and hair</legend>${sw("hair", "Hair color")}${choice("style", "Hairstyle")}${sw("iris", "Eye color")}${choice("brows", "Eyebrows")}${faceSliders}</fieldset>
             <fieldset><legend>Clothing</legend>${choice("top", "Top")}${sw("jacket", "Top color")}${choice("trousers", "Trousers")}${choice("boots", "Boots")}</fieldset>
             <fieldset><legend>Earned extras</legend>
             ${cosmetics.map((c) => { const ok = done >= c.needs; return `<div class="cosmetic"><span class="lock">${ok ? (look.cosmetic === c.id ? "✦" : "○") : "🔒"}</span><div style="flex:1"><b>${esc(c.name)}</b><div class="muted small">${c.needs ? (ok ? "Unlocked by extra chores" : `${c.needs - done} more extra-credit task${c.needs - done === 1 ? "" : "s"} to unlock`) : "Plain and simple"}</div></div>${ok ? `<button class="btn tiny ${look.cosmetic === c.id ? "primary" : ""}" data-look="cosmetic" data-val="${c.id}">${look.cosmetic === c.id ? "Wearing" : "Wear"}</button>` : ""}</div>`; }).join("")}

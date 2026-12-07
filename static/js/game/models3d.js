@@ -280,7 +280,12 @@ function hairMass(group, x, y, z, sx, sy, sz, rx = 0, ry = 0, rz = 0, shade = 1,
   return m;
 }
 
+// the eyebrow shapes on the Me page, for the classic figure: thickness, lift and tilt
+const CLASSIC_BROWS = { soft: [1, 0, 0], straight: [1.05, 0, 0.06], arched: [0.9, 0.1, 0], angled: [1, 0.04, 0.12],
+  bushy: [1.45, -0.02, 0], fine: [0.6, 0.02, 0] };
+
 function styleHair(group, style) {
+  if (style === "bald") return;
   const cap = mesh(scalp(style), null);
   cap.userData.scalp = true;
   if (style === "shaved") cap.userData.stubble = 0.5;
@@ -398,7 +403,7 @@ export function makeHuman(look) {
   smoothFaceNormals(face);
   const baseFace = vertices.array.slice();
   R.skull = attach(R.head, face, {}, "skin");
-  const eyes = [], brows = [], mouth = [];
+  const eyes = [], brows = [], mouth = [], irises = [];
   const nose = new THREE.Group(); R.head.add(nose);
   attach(nose, garmentGeometry([
     [-2.19, 0.1, 0.11, 3.65, 0], [-2.03, 0.55, 0.46, 4.04, 0], [-1.78, 0.74, 0.70, 4.08, 0],
@@ -412,7 +417,7 @@ export function makeHuman(look) {
     const lid = new THREE.CatmullRomCurve3([[-0.88, 0.02, 0.011], [-0.52, 0.20, 0.15], [0.0, 0.305, 0.17],
       [0.52, 0.20, 0.142], [0.88, 0.02, 0.008]].map((p) => new THREE.Vector3(...p)));
     attach(eye, new THREE.TubeGeometry(lid, 14, 0.075, 6), { shadow: false }, "skin");
-    attach(eye, sph(1, 14, 8), { z: 0.194, sx: 0.312, sy: 0.30, sz: 0.065, shadow: false }, mat("#694b32"));
+    irises.push(attach(eye, sph(1, 14, 8), { z: 0.194, sx: 0.312, sy: 0.30, sz: 0.065, shadow: false }, mat("#694b32")));
     attach(eye, sph(1, 12, 8), { z: 0.251, sx: 0.151, sy: 0.161, sz: 0.025, shadow: false }, mat("#27211a"));
     attach(eye, sph(1, 10, 6), { x: -0.073, y: 0.090, z: 0.274, sx: 0.047, sy: 0.052, sz: 0.017, shadow: false }, mat("#ebe1d1"));
     brows.push(attach(eye, sph(1, 14, 8), { y: 0.85, z: 0.035, sx: 0.91, sy: 0.151, sz: 0.235, rz: side * -0.06, shadow: false }, "brows"));
@@ -511,13 +516,18 @@ export function makeHuman(look) {
     }
     vertices.needsUpdate = true;
     face.computeVertexNormals(); smoothFaceNormals(face); face.computeBoundingBox(); face.computeBoundingSphere();
-    nose.scale.x = female ? 0.93 : 1;
+    nose.scale.x = (female ? 0.93 : 1) * (1 + factor("nose_width") * 0.14);
     nose.scale.z = 1 + factor("nose") * 0.047;
     nose.position.z = factor("nose") * 0.33;
     for (const [i, eye] of eyes.entries()) {
       eye.position.x = (i ? 1 : -1) * (1.55 + factor("eyes") * 0.37);
       eye.position.z = 3.59 - factor("eyes") * 0.18;
-      brows[i].scale.y = female ? 0.116 : 0.151;
+      // the eyebrow shapes, as near as this figure's simple brows come: thickness, lift and tilt
+      const [thick, lift, tilt] = CLASSIC_BROWS[R.look.brows] || CLASSIC_BROWS.soft, side = i ? 1 : -1;
+      brows[i].scale.y = (female ? 0.116 : 0.151) * thick;
+      brows[i].position.y = 0.85 + lift;
+      brows[i].rotation.z = side * (-0.06 + tilt);
+      irises[i].material = mat(R.look.iris || "#694b32");
     }
     for (const [i, lip] of mouth.entries()) lip.material = mat(darker(sk, i ? 0.8 : 0.48));
     const style = R.look.style || "short";

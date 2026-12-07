@@ -8,8 +8,14 @@ bones by Blender's bone-heat method; the pieces sewn onto the shirt take the wei
 the shirt under them; boots follow the feet and everything on the head follows the head.
 The figure is exported in game units (SCALE per metre) in the pose it was modelled in, arms
 out a little; the game lowers the arms and does all the animation itself.
+
+Either body (male or female) exports the same way: the build notes which body it is and its
+landmarks on the scene, and heights tuned on the male go through body_profile's Z() and
+built(). Every hairstyle is its own mesh (Hair_<style>); the game shows the chosen one.
+Shape keys carry the Me page's face sliders and the body sliders (build, shoulders, hips).
 """
 import math
+import os
 import sys
 
 import bmesh
@@ -18,7 +24,16 @@ import numpy as np
 from mathutils import Vector
 from mathutils.kdtree import KDTree
 
-SCALE = 41.0       # game units per metre: puts the eyes where the classic figure's are
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from body_profile import MALE_MARKS, Profile  # noqa: E402
+from hair_styles import STYLES  # noqa: E402
+
+B = Profile("male", MALE_MARKS)      # the body being exported; main() sets it from the build
+SCALE = 41.0       # game units per metre: puts the eyes where the classic figure's are (him)
+HAIR_POINTS = 3000                   # each hairstyle is thinned to about this many vertices,
+HAIR_POINTS_FOR = {"Hair_curly": 6000, "Hair_coils": 6000}    # but curls lose their shape at that
+SHOULDER_SHIFT = 0.028               # metres each shoulder moves out at the slider's top
+HIP_SHIFT = 0.024                    # metres each hip moves out at the slider's top
 
 # pieces joined into one object each, by what they are
 ROLES = {
@@ -26,12 +41,13 @@ ROLES = {
     "Eyes": ["Eye.L", "Eye.R"],
     "Brows": ["Brow.L", "Brow.R"],
     "Mouth": ["Mouth"],
-    "Hair": ["Hair", "Hair lock"],
+    **{f"Hair_{style}": [f"Hair {style} "] for style in STYLES},
     "Shirt": ["Shirt", "Collar", "Cuff", "Placket", "Button", "Pocket", "Undershirt"],
     "Trousers": ["Trousers"],
     "Boots": ["Boot", "Sole", "Lace"],
 }
-HEAD_PIECES = ("Eye.", "Brow.", "Mouth", "Hair")
+HAIR_ROLES = tuple(f"Hair_{style}" for style in STYLES)
+HEAD_PIECES = ("Eye.", "Brow.", "Mouth")
 SHIRT_PIECES = ("Collar", "Cuff", "Placket", "Button", "Pocket", "Undershirt")
 FOOT_PIECES = ("Boot", "Sole", "Lace")
 
@@ -93,31 +109,31 @@ def landmarks():
     deltoid = face_set_ring(shirt, {260}, {263})
     knee = face_set_ring(trousers, {256}, {257})
     co = np.array([v.co[:] for v in body.data.vertices])
-    wrists = [c for c in open_rings(body) if c.z < 1.2]
+    wrists = [c for c in open_rings(body) if c.z < B.Z(1.2)]
     marks = {}
     for side in (-1, 1):
         s = "L" if side > 0 else "R"
         wrist = next(c for c in wrists if math.copysign(1, c.x) == side)
-        hand = co[(np.sign(co[:, 0]) == side) & (co[:, 2] < 1.0)]
+        hand = co[(np.sign(co[:, 0]) == side) & (co[:, 2] < B.Z(1.0))]
         along = (wrist - elbow[side]).normalized()
         tip = Vector(hand[np.argmax((hand - np.array(wrist)) @ np.array(along))])
         # the ball of the shoulder sits a little above and inside where the deltoid region ends
         shoulder = deltoid[side] + Vector((-side * 0.016, 0.0, 0.026))
         boot = np.array([v.co[:] for v in bpy.data.objects[f"Boot {s}"].data.vertices])
-        ankle = Vector(boot[np.abs(boot[:, 2] - 0.10) < 0.012].mean(axis=0))
-        ankle.z = 0.085
+        ankle = Vector(boot[np.abs(boot[:, 2] - B.Z(0.10)) < 0.012].mean(axis=0))
+        ankle.z = B.Z(0.085)
         toe = Vector((ankle.x, boot[:, 1].min() + 0.03, 0.03))
         marks[s] = dict(shoulder=shoulder, elbow=elbow[side], wrist=wrist, tip=tip,
-                        hip=Vector((side * 0.085, -0.005, 0.87)), knee=knee[side] + Vector((0, -0.004, 0)),
+                        hip=Vector((side * 0.085, -0.005, B.Z(0.87))), knee=knee[side] + Vector((0, -0.004, 0)),
                         ankle=ankle, toe=toe)
     sco = np.array([v.co[:] for o in (shirt, trousers) for v in o.data.vertices])
 
     def spine_y(z):
         band = sco[(np.abs(sco[:, 2] - z) < 0.03) & (np.abs(sco[:, 0]) < 0.1)]
         return float(band[:, 1].mean()) + 0.012
-    marks["spine"] = [Vector((0, spine_y(z), z)) for z in (0.87, 1.0, 1.17, 1.40)]
-    marks["neck_top"] = Vector((0, marks["spine"][-1].y - 0.012, 1.49))
-    marks["head_top"] = Vector((0, marks["neck_top"].y, 1.78))
+    marks["spine"] = [Vector((0, spine_y(z), z)) for z in (B.Z(h) for h in (0.87, 1.0, 1.17, 1.40))]
+    marks["neck_top"] = Vector((0, marks["spine"][-1].y - 0.012, B.built(1.49)))
+    marks["head_top"] = Vector((0, marks["neck_top"].y, B.built(1.78)))
     return marks
 
 
@@ -244,7 +260,9 @@ def smoothstep(x, a, b):
     return t * t * (3 - 2 * t)
 
 
-FACE_ROLES = ("Body", "Eyes", "Brows", "Mouth", "Hair")
+FACE_ROLES = ("Body", "Eyes", "Brows", "Mouth", *HAIR_ROLES)
+FACE_SLIDERS = ("face_width", "face_length", "jaw", "nose", "nose_width", "eyes", "brow_height")
+BODY_SLIDERS = ("build", "shoulders", "hips")
 
 
 def add_face_shapes(joined):
@@ -269,40 +287,186 @@ def add_face_shapes(joined):
         d = p - centre
         return np.exp(-(d[:, 0] ** 2 / (2 * sx * sx) + d[:, 1] ** 2 / (2 * sy * sy) + d[:, 2] ** 2 / (2 * sz * sz)))
 
+    # tuned on his head: heights through built(), sizes by how big this head is next to his
+    h, k = B.built, B.head_ratio()
+
     def field(name, p):
         x, y, z = p[:, 0], p[:, 1], p[:, 2]
         d = np.zeros_like(p)
-        above_neck = smoothstep(z, 1.44, 1.50)
+        above_neck = smoothstep(z, h(1.44), h(1.50))
         if name == "face_width":                # the whole head 12% wider
-            d[:, 0] = 0.12 * x * smoothstep(z, 1.47, 1.53)
+            d[:, 0] = 0.12 * x * smoothstep(z, h(1.47), h(1.53))
         elif name == "face_length":             # 7% taller, from the chin up
-            d[:, 2] = 0.07 * (z - 1.48) * above_neck
+            d[:, 2] = 0.07 * (z - h(1.48)) * above_neck
         elif name == "jaw":                     # the lower face widens or narrows
-            d[:, 0] = 0.16 * x * smoothstep(eye_z - z, 0.017, 0.115) * above_neck
+            d[:, 0] = 0.16 * x * smoothstep(eye_z - z, 0.017 * k, 0.115 * k) * above_neck
         elif name == "nose":                    # a bigger, prouder nose
-            g = gauss(p, tip, 0.014, 0.014, 0.016)
+            g = gauss(p, tip, 0.014 * k, 0.014 * k, 0.016 * k)
             d[:, 0] = 0.12 * (x - tip[0]) * g
-            d[:, 1] = -0.006 * g
+            d[:, 1] = -0.006 * k * g
+        elif name == "nose_width":              # the nostrils and the sides of the nose wider
+            c = tip + np.array([0, 0.012 * k, -0.003 * k])
+            d[:, 0] = 0.45 * (x - c[0]) * gauss(p, c, 0.017 * k, 0.016 * k, 0.013 * k)
         elif name == "eyes":                    # eyes set wider apart, the lids with them
             side = np.sign(x)
-            g = sum(gauss(p, front[s], 0.024, 0.03, 0.024) * (side == s) for s in (-1, 1))
-            d[:, 0] = side * 0.006 * g * smoothstep(np.abs(x), 0.0, 0.02)
+            g = sum(gauss(p, front[s], 0.024 * k, 0.03 * k, 0.024 * k) * (side == s) for s in (-1, 1))
+            d[:, 0] = side * 0.006 * k * g * smoothstep(np.abs(x), 0.0, 0.02 * k)
         elif name == "brow_height":             # the brow ridge and brows lift
-            g = np.exp(-((z - (eye_z + 0.042)) ** 2) / (2 * 0.014 ** 2))
-            d[:, 2] = 0.005 * g * (1 - smoothstep(np.abs(x), 0.06, 0.085)) * smoothstep(-y, 0.03, 0.07)
+            g = np.exp(-((z - (eye_z + 0.042 * k)) ** 2) / (2 * (0.014 * k) ** 2))
+            d[:, 2] = 0.005 * k * g * (1 - smoothstep(np.abs(x), 0.06 * k, 0.085 * k)) * smoothstep(-y, 0.03 * k, 0.07 * k)
         return d
 
     for role in FACE_ROLES:
+        if role not in joined:
+            continue
         obj = joined[role]
         p = co(obj)
+        add_keys(obj, {name: field(name, p) for name in FACE_SLIDERS})
+    return eye_z
+
+
+def add_keys(obj, fields):
+    """Shape keys on `obj`, one per displacement field (metres per vertex). A key that moves
+    nothing by more than a tenth of a millimetre (a millimetre and a half on hair: it's a
+    centimetre thick, it's many vertices, and each key costs a copy of them in the file) is
+    left out."""
+    if not obj.data.shape_keys:
         obj.shape_key_add(name="Basis", from_mix=False)
-        for name in ("face_width", "face_length", "jaw", "nose", "eyes", "brow_height"):
-            d = field(name, p)
-            if np.abs(d).max() < 1e-4:          # under a tenth of a millimetre: not worth a key
-                continue
-            key = obj.shape_key_add(name=name, from_mix=False)
-            key.data.foreach_set("co", ((p + d) * SCALE).ravel())
-        print(f"  {role}: face shapes {[k.name for k in obj.data.shape_keys.key_blocks][1:]}")
+    p = np.array([v.co[:] for v in obj.data.vertices])
+    least = 1.5e-3 if obj.name.startswith("Hair") else 1e-4
+    added = []
+    for name, d in fields.items():
+        if np.abs(d).max() < least:
+            continue
+        key = obj.shape_key_add(name=name, from_mix=False)
+        key.data.foreach_set("co", (p + d * SCALE).ravel())
+        added.append(name)
+    print(f"  {obj.name}: shapes {added}")
+
+
+def add_brow_shapes():
+    """Each eyebrow shape the build made ("BrowShape <shape>.L" and ".R") becomes a shape key,
+    "brows_<shape>", on the usual brow of that side, which it matches point for point; the
+    game turns on the chosen one. The usual shape has no key."""
+    for o in [o for o in bpy.data.objects if o.name.startswith("BrowShape ")]:
+        shape, side = o.name[len("BrowShape "):].rsplit(".", 1)
+        brow = bpy.data.objects[f"Brow.{side}"]
+        assert len(o.data.vertices) == len(brow.data.vertices), (o.name, brow.name)
+        if not brow.data.shape_keys:
+            brow.shape_key_add(name="Basis", from_mix=False)
+        key = brow.shape_key_add(name=f"brows_{shape}", from_mix=False)
+        to_brow = brow.matrix_world.inverted() @ o.matrix_world
+        key.data.foreach_set("co", np.array([(to_brow @ v.co)[:] for v in o.data.vertices]).ravel())
+        bpy.data.objects.remove(o)
+    keys = bpy.data.objects["Brow.L"].data.shape_keys
+    print("  brow shapes", [k.name for k in keys.key_blocks[1:]] if keys else [])
+
+
+def add_body_shapes(joined, arm):
+    """The body sliders. Each is a displacement of every vertex by where it is, so the skin,
+    the clothes and hair over them all move alike and stay in their layers. Where a point is
+    on the body is read from the skin's own bone weights (the nearest few skin vertices).
+      build      the trunk and limbs fuller (each part swells out from its bone), +-24% at most
+      shoulders  the shoulders broader: the chest's top widens here and the game moves the arms
+                 out by the same SHOULDER_SHIFT, so they stay on
+      hips       the hips and upper legs wider, easing off to nothing at the waist and ankles
+    The skin left after the build is only what shows (head, neck, hands), so the weights are
+    read from it and the shirt and trousers together: the figure's outer surface."""
+    bones = [b.name for b in arm.data.bones]
+    col = {name: i for i, name in enumerate(bones)}
+    rows, bco = [], []
+    for obj in (joined["Body"], joined["Shirt"], joined["Trousers"]):
+        names = {g.index: g.name for g in obj.vertex_groups}
+        for v in obj.data.vertices:
+            row = np.zeros(len(bones))
+            for g in v.groups:
+                if names[g.group] in col:
+                    row[col[names[g.group]]] = g.weight
+            rows.append(row)
+            bco.append(v.co[:])
+    W, bco = np.array(rows), np.array(bco) / SCALE
+    W /= np.maximum(W.sum(axis=1, keepdims=True), 1e-6)
+    tree = KDTree(len(bco))
+    for i, c in enumerate(bco):
+        tree.insert(c, i)
+    tree.balance()
+    axis = {b.name: (np.array(b.head_local[:]) / SCALE, np.array(b.tail_local[:]) / SCALE) for b in arm.data.bones}
+    swell = {"Hips": 0.24, "Spine": 0.24, "Chest": 0.18, "Neck": 0.08, "Shoulder_L": 0.10, "Shoulder_R": 0.10,
+             "UpperArm_L": 0.18, "UpperArm_R": 0.18, "Forearm_L": 0.14, "Forearm_R": 0.14,
+             "Thigh_L": 0.15, "Thigh_R": 0.15, "Shin_L": 0.10, "Shin_R": 0.10}
+    trunk = ("Hips", "Spine", "Chest")
+    shoulder = np.array(arm.data.bones["UpperArm_L"].head_local[:]) / SCALE
+    hip_knots = ([B.Z(z) for z in (0.11, 0.49, 0.78, 0.93, 1.10)], [0.0, 0.12, 1.0, 1.0, 0.0])
+
+    def weights(p):
+        out = np.zeros((len(p), len(bones)))
+        for i, c in enumerate(p):
+            near = tree.find_n(c, 4)
+            ws = np.array([1.0 / (d + 1e-4) for _, _, d in near])
+            out[i] = (W[[j for _, j, _ in near]] * ws[:, None]).sum(axis=0) / ws.sum()
+        return out
+
+    for role, obj in joined.items():
+        if role in ("Eyes", "Brows", "Mouth"):
+            continue
+        p = np.array([v.co[:] for v in obj.data.vertices]) / SCALE
+        w = weights(p)
+        x, z = p[:, 0], p[:, 2]
+        side = np.where(x >= 0, "L", "R")
+        arm_w = sum(np.where(side == s, w[:, col[f"{part}_{s}"]], 0) for s in "LR" for part in ("UpperArm", "Forearm", "Hand"))
+        build = np.zeros_like(p)
+        for name, amount in swell.items():
+            head, tail = axis[name]
+            u = (tail - head) / np.linalg.norm(tail - head)
+            r = p - head
+            r -= (r @ u)[:, None] * u                 # out from the bone, square to it
+            if name in trunk:                         # the belly fills out a little more than the back
+                r[:, 1] *= np.where(r[:, 1] < 0, 1.3, 1.0)
+            build += w[:, col[name], None] * amount * r
+        shoulders = np.zeros_like(p)
+        shoulders[:, 0] = (np.sign(x) * SHOULDER_SHIFT * (1 - arm_w) * smoothstep(np.abs(x), 0.03, shoulder[0])
+                           * smoothstep(z, shoulder[2] - 0.16, shoulder[2] - 0.03)
+                           * (1 - smoothstep(z, shoulder[2] + 0.03, B.chin)))     # not the neck and head
+        hips = np.zeros_like(p)
+        hips[:, 0] = (np.sign(x) * HIP_SHIFT * smoothstep(np.interp(z, *hip_knots), 0, 1)
+                      * smoothstep(np.abs(x), 0.0, 0.07) * (1 - arm_w))
+        add_keys(obj, {"build": build, "shoulders": shoulders, "hips": hips})
+    arm["shoulder_shift"] = SHOULDER_SHIFT * SCALE
+
+
+def thin_hair(obj):
+    """Fewer vertices: the modelled hair is far denser than the game needs."""
+    n, most = len(obj.data.vertices), HAIR_POINTS_FOR.get(obj.name, HAIR_POINTS)
+    if n <= most:
+        return
+    dec = obj.modifiers.new("Lighter", "DECIMATE")
+    dec.ratio = most / n
+    apply_modifiers(obj)
+    print(f"  {obj.name}: {n} -> {len(obj.data.vertices)} vertices")
+
+
+def weight_hair(obj, arm):
+    """Hair on the head turns with the head; what hangs below the chin (a long fall, a braid,
+    a ponytail) passes to the neck and then the chest, so it stays on the back."""
+    chin = B.chin
+    ws = []
+    for v in obj.data.vertices:
+        z = (obj.matrix_world @ v.co).z
+        t1 = float(smoothstep(z, chin - 0.05, chin + 0.01))       # head over neck
+        t2 = float(smoothstep(z, chin - 0.13, chin - 0.05))       # neck over chest
+        w = {"Head": t1, "Neck": (1 - t1) * t2, "Chest": (1 - t1) * (1 - t2)}
+        ws.append({k: x for k, x in w.items() if x > 1e-3})
+    assign(obj, ws)
+
+
+def face_far(eye_z):
+    """The egg the game rounds the face's shading to at a distance (drawn_colonist.js), from
+    his numbers, onto this head: y up and z forward, in game units."""
+    k, h = B.head_ratio(), lambda y: B.built(y / 41.0) * SCALE
+    size = lambda v: v / 41.0 * k * SCALE
+    return [h(65.5), size(0.8), size(4.0), size(7.0), size(5.0),          # centre y, z; radii x, y, z
+            size(3.3), size(3.9), size(1.4), size(2.2),                     # the ears: across, forward
+            h(59.5), h(61.5), size(-1.5), size(1.5)]                         # below the chin, behind the face
 
 
 def apply_modifiers(obj):
@@ -312,6 +476,11 @@ def apply_modifiers(obj):
 
 
 def main(out):
+    global B, SCALE
+    scene = bpy.context.scene
+    B = Profile(scene.get("colonist_body", "male"), list(scene.get("colonist_marks", MALE_MARKS)))
+    SCALE = B.game_scale
+    print(f"  body {B.kind}, {SCALE} game units per metre")
     for o in bpy.data.objects:
         o.animation_data_clear()
     for eye in [o for o in bpy.data.objects if o.parent]:
@@ -352,10 +521,14 @@ def main(out):
             assign(o, ws)
     for name in ("Shirt", "Trousers", "Body"):
         apply_modifiers(bpy.data.objects[name])
+    add_brow_shapes()
     # one object per role
     joined = {}
     for role in ROLES:
         parts = [o for o in bpy.data.objects if o.type == "MESH" and role_of(o.name) == role]
+        if not parts:
+            print(f"  (no {role})")
+            continue
         main_part = next((o for o in parts if o.name == role), parts[0])
         select_only(*parts, active=main_part)
         if len(parts) > 1:
@@ -365,13 +538,21 @@ def main(out):
         joined[role] = main_part
     leftovers = [o.name for o in bpy.data.objects if o.type == "MESH" and o.name not in ROLES]
     assert not leftovers, leftovers
+    for role in HAIR_ROLES:
+        if role in joined:
+            thin_hair(joined[role])
+            weight_hair(joined[role], arm)
     # into game units
     for o in [*joined.values(), arm]:
         o.location = o.location * SCALE
         o.scale = o.scale * SCALE          # the eyes carry the head's 0.88 in their own scale
         select_only(o)
         bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
-    add_face_shapes(joined)
+    eye_z = add_face_shapes(joined)
+    add_body_shapes(joined, arm)
+    arm["eye_y"] = eye_z * SCALE
+    arm["face_far"] = face_far(eye_z)
+    print("  eye height", round(arm["eye_y"], 2), "face egg", [round(v, 2) for v in arm["face_far"]])
     for o in joined.values():
         o.parent = arm
         mod = o.modifiers.new("Skeleton", "ARMATURE")
@@ -395,7 +576,7 @@ def main(out):
     print("  total tris", tris)
     bpy.ops.export_scene.gltf(
         filepath=out, export_format="GLB", use_selection=False, export_apply=False,
-        export_skins=True, export_animations=False, export_morph=True, export_morph_normal=True,
+        export_skins=True, export_animations=False, export_morph=True, export_morph_normal=False, export_try_sparse_sk=True,
         export_texcoords=False, export_normals=True, export_materials="EXPORT",
         export_yup=True, export_cameras=False, export_lights=False, export_extras=True,
     )
