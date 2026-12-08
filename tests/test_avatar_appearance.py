@@ -19,20 +19,38 @@ class AvatarAppearanceTests(unittest.TestCase):
         for key, value in look.items():
             self.assertEqual(entered[key], value)
 
-    def test_makeup_and_facial_hair_presets_reach_other_players(self):
+    def test_makeup_parts_and_facial_hair_reach_other_players(self):
         self.h.add("Ada")
         defaults = self.h.state("Ada")["me"]["player"]["appearance"]
-        self.assertEqual((defaults["makeup"], defaults["facial_hair"]), ("none", "none"))
-        self.h.act("Ada", "appearance", gender="female", makeup="berry")
+        parts = ("eyeshadow", "eyeliner", "blush", "lipstick")
+        self.assertEqual([defaults[k] for k in (*parts, "facial_hair")], ["none"] * 5)
+        self.h.act("Ada", "appearance", gender="female", eyeshadow="plum", eyeliner="winged", lipstick="red")
         self.h.act("Ada", "appearance", gender="male", facial_hair="short-beard")
-        self.h.act("Ada", "appearance", makeup="unknown", facial_hair="unknown")
+        self.h.act("Ada", "appearance", eyeshadow="unknown", blush="glitter", facial_hair="unknown")
         self.h.st.__dict__["_players"] = {}
         self.h.act("Ada", "play_start")
         look = self.h.act("Pete", "play_start")["enter"]["live"]["others"][0]["appearance"]
-        self.assertEqual((look["makeup"], look["facial_hair"]), ("berry", "short-beard"))
-        self.h.act("Ada", "appearance", gender="female", makeup="none")
+        self.assertEqual([look[k] for k in (*parts, "facial_hair")], ["plum", "winged", "none", "red", "short-beard"])
+        self.h.act("Ada", "appearance", gender="female", eyeliner="none", blush="peach")
         look = self.h.state("Ada")["me"]["player"]["appearance"]
-        self.assertEqual((look["makeup"], look["facial_hair"]), ("none", "short-beard"))
+        self.assertEqual([look[k] for k in parts], ["plum", "none", "peach", "red"])
+
+    def test_a_saved_makeup_look_is_kept_in_parts(self):
+        st = self.h.st
+        with st.tx():
+            p = W.player(st, self.member)
+            p["appearance"] = {**p["appearance"], "gender": "female", "makeup": "copper"}
+            for key in ("eyeshadow", "eyeliner", "blush", "lipstick"):
+                p["appearance"].pop(key, None)
+            W.save_player(st, self.member, p)
+        st.__dict__["_players"] = {}
+        look = self.h.state("Pete")["me"]["player"]["appearance"]
+        self.assertNotIn("makeup", look)
+        self.assertEqual([look[k] for k in ("eyeshadow", "eyeliner", "blush", "lipstick")], ["copper", "fine", "peach", "coral"])
+        self.h.act("Pete", "appearance", lipstick="none")
+        st.__dict__["_players"] = {}
+        look = self.h.state("Pete")["me"]["player"]["appearance"]
+        self.assertEqual([look[k] for k in ("eyeshadow", "lipstick")], ["copper", "none"])
 
     def test_old_players_get_a_complete_outfit_and_blank_choices_cannot_remove_it(self):
         st = self.h.st

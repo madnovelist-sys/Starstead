@@ -827,12 +827,356 @@ def riding_shafts(spec):
     return {1: Shaft(list(spec[:half])), -1: Shaft(list(spec[half:]))}
 
 
+# ------------------------------------------------------------------ the work overshirt
+
+OPEN_TOP = 0.036      # half the open front's width at the neck,
+OPEN_HEM = 0.026      #   and from the chest down (it falls nearly straight there)
+FACING = 0.013        # the front edges' facing, out from the opening
+LONGER = 0.065        # the overshirt is this much longer than the jacket,
+FLARE = 0.006         #   and stands this much further out at its hem
+STAND = (0.022, 0.009)    # the collar's height up the neck at the back and at its points,
+FALL = (0.012, 0.052)     #   and how far below the neckline its turned-down edge comes there
+ROLL = 0.006              # the fold at its top stands this far out from the neckline
+POINTS_AT = 0.030     # the collar's ends, this far either side of the middle at the neck
+
+
+def surface_tree(objs, deps):
+    """One BVH tree over several objects (with their modifiers), in world space."""
+    verts, polys = [], []
+    for o in objs:
+        ev = o.evaluated_get(deps)
+        me = ev.to_mesh()
+        base = len(verts)
+        verts += [o.matrix_world @ v.co for v in me.vertices]
+        polys += [tuple(base + i for i in f.vertices) for f in me.polygons]
+        ev.to_mesh_clear()
+    return BVHTree.FromPolygons(verts, polys)
+
+
+def face_out(verts, faces, out_of):
+    """The faces turned, if need be, so they face away from out_of(point) (a point inside)."""
+    a, b, c = (Vector(verts[i]) for i in faces[len(faces) // 2][:3])
+    normal = (b - a).cross(c - a)
+    centre = (a + b + c) / 3
+    return faces if normal.dot(centre - out_of(centre)) > 0 else [f[::-1] for f in faces]
+
+
+def ring_by_angle(loop, centre):
+    """A ring of points round a vertical axis through `centre`, as a function of the angle from
+    the front (toward +X): the ring's point in that direction, interpolated."""
+    pts = sorted(((math.atan2(p.x - centre.x, -(p.y - centre.y)) % TAU, p) for p in loop), key=lambda t: t[0])
+    angles = [a for a, _ in pts]
+
+    def at(a):
+        a %= TAU
+        k = next((i for i, b in enumerate(angles) if b > a), len(angles))
+        a0, p0 = pts[k - 1] if k else (pts[-1][0] - TAU, pts[-1][1])
+        a1, p1 = pts[k] if k < len(pts) else (pts[0][0] + TAU, pts[0][1])
+        return p0.lerp(p1, (a - a0) / max(1e-9, a1 - a0))
+    return at
+
+
+def walk_down(tree, start, out, distance, step=0.003):
+    """From `start`, along the surface of `tree` away from the neck (out and down) for `distance`:
+    where the collar's fall reaches. Returns the point and the surface's normal there."""
+    want = (out - Vector((0, 0, 0.7))).normalized()
+    p = tree.find_nearest(start)[0]
+    gone = 0.0
+    while gone < distance:
+        loc, nrm, _, _ = tree.find_nearest(p)
+        t = want - nrm * want.dot(nrm)
+        if t.length < 1e-6:
+            break
+        p = tree.find_nearest(loc + t.normalized() * step)[0]
+        gone += step
+    loc, nrm, _, _ = tree.find_nearest(p)
+    return loc, nrm
+
+
+def build_overshirt(shirt):
+    """The work overshirt, worn open over a cream tee: the jacket's body and sleeves with its own
+    front ("Overshirt ..."): the tee in the opening, a facing down each front edge, a turn-down
+    collar with points, a longer hem and one patch pocket. The game hides the jacket's band
+    collar, placket, buttons and pockets for it."""
+    deps = bpy.context.evaluated_depsgraph_get()
+    tree = BVHTree.FromObject(shirt, deps)
+    loops = K.boundary_loops(shirt)
+    neck = max(loops, key=lambda l: sum(p.z for p in l) / len(l))
+    hem = min(loops, key=lambda l: sum(p.z for p in l) / len(l))
+    hem_z = sum(p.z for p in hem) / len(hem)
+    chest_z = K.B.Z(1.25)
+    centre = sum(neck, Vector()) / len(neck)
+    neck_at = ring_by_angle(neck, centre)
+    front = sorted((p for p in neck if p.y < centre.y), key=lambda p: p.x)
+    top_z = min(p.z for p in front if abs(p.x) < 0.05)
+
+    def neck_z(x):
+        """The neckline's height at the front, at x."""
+        return float(np.interp(x, [p.x for p in front], [p.z for p in front]))
+
+    def half(z):
+        return OPEN_HEM + (OPEN_TOP - OPEN_HEM) * smoothstep(z, chest_z, top_z)
+
+    def axis_at(p):
+        return Vector((centre.x, centre.y, p.z))
+
+    # the longer hem: the jacket's hem carried down and a little out, open at the front
+    hc = sum(hem, Vector()) / len(hem)
+    ring = [p for p, _ in resample([(p, Vector((0, 0, 1))) for p in hem], 0.009, closed=True)]
+    rows = 4
+    verts = []
+    for j in range(rows):
+        t = j / (rows - 1)
+        for p in ring:
+            out = Vector((p.x - hc.x, p.y - hc.y, 0)).normalized()
+            verts.append(p + out * FLARE * t ** 1.5 + Vector((0, 0, -LONGER * t)))
+    m = len(ring)
+    faces = []
+    for f in grid_faces(m, rows):
+        mid = sum((verts[i] for i in f), Vector()) / 4
+        if mid.y < hc.y and abs(mid.x) < OPEN_HEM + FACING * 0.6:
+            continue
+        faces.append(f)
+    faces = face_out(verts, faces, axis_at)
+    longer = mesh_object("Overshirt hem", verts, faces, ["Shirt"], thickness=0.0025)
+    bpy.context.view_layer.update()
+    deps = bpy.context.evaluated_depsgraph_get()
+    both = surface_tree([shirt, longer], deps)
+
+    def on(t, x, z, lift):
+        hit = t.ray_cast(Vector((x, -0.6, z)), Vector((0, 1, 0)))
+        return (hit[0] + hit[1] * lift, hit[1]) if hit[0] else (None, None)
+
+    # the tee in the opening, up to the neckline
+    cols, rows = 6, 18
+    index, verts = {}, []
+    for j in range(rows + 1):
+        for i in range(cols + 1):
+            u = 2 * i / cols - 1
+            z_top = neck_z(u * OPEN_TOP) - 0.001
+            z = hem_z + 0.003 + (z_top - hem_z - 0.003) * j / rows
+            x = u * (half(z) + 0.003)
+            p, _ = on(tree, x, z, 0.0045)
+            if p is not None:
+                index[(i, j)] = len(verts)
+                verts.append(p)
+    faces = []
+    for j in range(rows):
+        for i in range(cols):
+            quad = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+            if all(q in index for q in quad):
+                faces.append(tuple(index[q] for q in quad))
+    mesh_object("Overshirt tee", verts, face_out(verts, faces, axis_at), ["Tee"], thickness=0.0015)
+    # the facing down each front edge, from the hem to the collar
+    for side in (-1, 1):
+        index, verts = {}, []
+        rows, cols = 22, 3
+        bottom = hem_z - LONGER + 0.002
+        for j in range(rows + 1):
+            for i in range(cols + 1):
+                u = i / cols
+                z_top = neck_z(side * (OPEN_TOP + FACING * u)) - 0.002
+                z = bottom + (z_top - bottom) * j / rows
+                x = side * (half(z) + FACING * u)
+                p, _ = on(both, x, z, 0.0068 - 0.0043 * u)
+                if p is not None:
+                    index[(i, j)] = len(verts)
+                    verts.append(p)
+        faces = []
+        for j in range(rows):
+            for i in range(cols):
+                quad = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+                if all(q in index for q in quad):
+                    faces.append(tuple(index[q] for q in quad))
+        mesh_object(f"Overshirt edge {'L' if side > 0 else 'R'}", verts, face_out(verts, faces, axis_at), ["Shirt"],
+                    thickness=0.002)
+    # the collar: a stand up from the neckline, rolling over into a fall that lies on the shoulders
+    # and comes down the chest to a point either side of the opening
+    a_end = next(a for a in np.linspace(0.05, 1.5, 300) if neck_at(a).x - centre.x > POINTS_AT)
+    angles = np.linspace(a_end, TAU - a_end, 48)
+    axis = Vector((centre.x, centre.y, 0))
+
+    def reach(out, z):
+        """How far out from the neck's axis the shirt is in direction `out` at height z (0 above it)."""
+        o = Vector((axis.x, axis.y, z))
+        hit = tree.ray_cast(o + out * 0.4, -out, 0.4)
+        return (hit[0] - o).dot(out) if hit[0] else 0.0
+
+    # each column of the collar as (out from the neck's axis, height) pairs: up the stand from the
+    # neckline, over the fold, and down the fall to its edge, which lies a little way down the shirt
+    cols = []
+    for a in angles:
+        s = smoothstep(math.cos(a), 0.0, math.cos(a_end))
+        stand = STAND[0] + (STAND[1] - STAND[0]) * s
+        fall = FALL[0] + (FALL[1] - FALL[0]) * s ** 1.6
+        out = Vector((math.sin(a), -math.cos(a), 0))
+        n = neck_at(a)
+        r0, z0 = (n - axis).dot(out) + 0.0015, n.z
+        edge, _ = walk_down(tree, n + out * 0.004 + Vector((0, 0, -0.004)), out, fall)
+        cols.append((out, r0, z0, stand, (edge - axis).dot(out), edge.z))
+    # smooth the edge round the neck, so the walk's small steps don't show
+    for _ in range(4):
+        cols = [(c[0], c[1], c[2], c[3],
+                 (cols[max(i - 1, 0)][4] + 2 * c[4] + cols[min(i + 1, len(cols) - 1)][4]) / 4,
+                 (cols[max(i - 1, 0)][5] + 2 * c[5] + cols[min(i + 1, len(cols) - 1)][5]) / 4)
+                for i, c in enumerate(cols)]
+    grid = []
+    for out, r0, z0, stand, re, ze in cols:
+        rt, zt = r0 + 0.002, z0 + stand
+        rr, zr = rt + ROLL, zt + 0.002
+        prof = [(r0, z0), (r0 + 0.0008, z0 + stand * 0.5), (rt, zt), (rt + ROLL * 0.5, zt + 0.0035), (rr, zr)]
+        for k in range(1, 7):
+            t = k / 6
+            r = rr + (re - rr) * t + 0.003 * math.sin(math.pi * t)
+            z = zr + (ze - zr) * t
+            r = max(r, reach(out, z) + 0.003)
+            prof.append((r, z))
+        grid.append([(out, r, z) for r, z in prof])
+    # the cloth's thickness: an inner skin a little way in, square to the profile
+    outer, inner = [], []
+    for col in grid:
+        o_col, i_col = [], []
+        for k, (out, r, z) in enumerate(col):
+            (_, r1, z1), (_, r2, z2) = col[max(k - 1, 0)], col[min(k + 1, len(col) - 1)]
+            dr, dz = r2 - r1, z2 - z1
+            ln = math.hypot(dr, dz) or 1.0
+            nr, nz = -dz / ln, dr / ln
+            o_col.append(axis + out * r + Vector((0, 0, z)))
+            i_col.append(axis + out * (r - nr * 0.0018) + Vector((0, 0, z - nz * 0.0018)))
+        outer.append(o_col)
+        inner.append(i_col)
+    m, rows = len(grid), len(grid[0])
+    verts = [p for col in outer for p in col] + [p for col in inner for p in col]
+    at = lambda c, r, skin=0: skin * m * rows + c * rows + r
+    faces = []
+    for c in range(m - 1):
+        for r in range(rows - 1):
+            faces.append((at(c, r), at(c + 1, r), at(c + 1, r + 1), at(c, r + 1)))
+            faces.append((at(c, r, 1), at(c, r + 1, 1), at(c + 1, r + 1, 1), at(c + 1, r, 1)))
+    for c in range(m - 1):        # along the neckline and the edge
+        faces.append((at(c, 0), at(c, 0, 1), at(c + 1, 0, 1), at(c + 1, 0)))
+        faces.append((at(c, rows - 1), at(c + 1, rows - 1), at(c + 1, rows - 1, 1), at(c, rows - 1, 1)))
+    for c in (0, m - 1):          # the two ends
+        for r in range(rows - 1):
+            faces.append((at(c, r), at(c, r + 1), at(c, r + 1, 1), at(c, r, 1)))
+    collar = mesh_object("Overshirt collar", verts, faces, ["Shirt"])
+    bm = bmesh.new()
+    bm.from_mesh(collar.data)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(collar.data)
+    bm.free()
+    # one patch pocket, on the left of the chest, with a hemmed top
+    x0 = max(0.052 * K.B.chest, OPEN_HEM + FACING + 0.012)      # clear of the front edge
+    x1 = x0 + 0.056 * K.B.chest ** 0.5
+    K.surface_patch("Overshirt pocket", tree, x0, x1, K.B.Z(1.200), K.B.Z(1.285), 0.003, "Shirt", n=8, round_bottom=0.005)
+    K.surface_patch("Overshirt pocket hem", tree, x0 - 0.0005, x1 + 0.0005, K.B.Z(1.277), K.B.Z(1.287), 0.0048, "Trim", n=8)
+    print(f"  overshirt: hem {hem_z:.3f} down to {hem_z - LONGER:.3f}, open {OPEN_HEM}..{OPEN_TOP}, collar ends at "
+          f"{math.degrees(a_end):.0f} degrees")
+
+
+# ------------------------------------------------------------------ the trail trousers
+
+CARGO = (0.086, 0.118)    # the cargo pockets' width and height,
+CARGO_UP = 0.075          #   their bottom this far above the knee,
+CARGO_FLAP = 0.030        #   and their flap this deep
+TURNUP = 0.040            # the turn-ups' height at the hem
+
+
+def build_trail(trousers):
+    """The trail trousers' pieces: a cargo pocket with a snapped flap on the outside of each
+    thigh ("Cargo ...") and a turned-up cuff at each hem ("Turnup ...", hidden in riding boots)."""
+    deps = bpy.context.evaluated_depsgraph_get()
+    knees = knee_points(trousers)
+    co = np.array([v.co[:] for v in trousers.data.vertices])
+    for side in (-1, 1):
+        s_ = "L" if side > 0 else "R"
+        tree = side_tree(trousers, side, deps)
+        k = knees[side]
+        z0 = k.z + CARGO_UP
+        z1 = z0 + CARGO[1]
+        band = co[(np.sign(co[:, 0]) == side) & (np.abs(co[:, 2] - (z0 + z1) / 2) < 0.01)]
+        yc = float(band[:, 1].min() + band[:, 1].max()) / 2 - 0.004
+
+        def on_side(y, z, lift):
+            hit = tree.ray_cast(Vector((side * 0.6, y, z)), Vector((-side, 0, 0)))
+            return (hit[0] + hit[1] * lift, hit[1]) if hit[0] else (None, None)
+
+        def patch(name, y0, y1, za, zb, lift, mat_name, thickness, round_bottom=0.0, n=8):
+            index, verts = {}, []
+            for j in range(n + 1):
+                for i in range(n + 1):
+                    u = abs(2 * i / n - 1)
+                    z = za + (zb - za) * j / n
+                    if round_bottom and j == 0:
+                        z = za + round_bottom * u ** 4
+                    p, _ = on_side(y0 + (y1 - y0) * i / n, z, lift)
+                    if p is not None:
+                        index[(i, j)] = len(verts)
+                        verts.append(p)
+            faces = []
+            for j in range(n):
+                for i in range(n):
+                    quad = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+                    if all(q in index for q in quad):
+                        faces.append(tuple(index[q] for q in quad))
+            faces = face_out(verts, faces, lambda p: Vector((k.x, p.y, p.z)))
+            return mesh_object(name, verts, faces, [mat_name], thickness=thickness)
+
+        w = CARGO[0] / 2
+        patch(f"Cargo pocket {s_}", yc - w, yc + w, z0, z1, 0.002, "Trousers", 0.005, round_bottom=0.006)
+        patch(f"Cargo flap {s_}", yc - w - 0.003, yc + w + 0.003, z1 - CARGO_FLAP, z1 + 0.006, 0.0075, "Cargo", 0.002)
+        p, nrm = on_side(yc, z1 - CARGO_FLAP + 0.009, 0.0085)
+        bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=6, radius=1, location=p)
+        snap = bpy.context.active_object
+        snap.name = f"Cargo snap {s_}"
+        snap.scale = (0.0045, 0.0045, 0.0045)
+        snap.rotation_euler = nrm.to_track_quat("Z", "Y").to_euler()
+        snap.scale.z = 0.0045 * 0.45
+        snap.data.materials.append(K.material("Brass"))
+        for poly in snap.data.polygons:
+            poly.use_smooth = True
+    # the turn-ups: a band of cloth up from each hem, standing a little proud of the leg
+    loops = K.boundary_loops(trousers)
+    for loop in sorted(loops, key=lambda l: sum(p.z for p in l) / len(l))[:2]:
+        lc = sum(loop, Vector()) / len(loop)
+        side = 1 if lc.x > 0 else -1
+        tree = side_tree(trousers, side, deps)
+        ring = [p for p, _ in resample([(p, Vector((0, 0, 1))) for p in loop], 0.008, closed=True)]
+        verts = []
+        rows = 3
+
+        def reach(p, out, z):
+            """How far out from the hem's middle the leg is, above p at height z (p's own if unsure)."""
+            r_p = math.hypot(p.x - lc.x, p.y - lc.y)
+            hit = tree.ray_cast(Vector((lc.x, lc.y, z)) + out * 0.2, -out, 0.2)
+            if not hit[0]:
+                return r_p
+            return min(r_p + 0.01, max(r_p - 0.006, math.hypot(hit[0].x - lc.x, hit[0].y - lc.y)))
+
+        for j in range(rows):
+            t = j / (rows - 1)
+            for p in ring:
+                out = Vector((p.x - lc.x, p.y - lc.y, 0)).normalized()
+                z = p.z + TURNUP * t
+                # from round the hem (which flares a little) in to lie on the leg at the top
+                hem_r = math.hypot(p.x - lc.x, p.y - lc.y)
+                r = hem_r + (reach(p, out, p.z + TURNUP) - hem_r) * t
+                r = max(r, reach(p, out, z) + 0.0015) if j else r
+                proud = 0.0032 - 0.0012 * t + 0.0008 * math.sin(math.pi * t)
+                verts.append(Vector((lc.x, lc.y, z)) + out * (r + proud))
+        faces = face_out(verts, grid_faces(len(ring), rows), lambda p: Vector((lc.x, lc.y, p.z)))
+        mesh_object(f"Turnup {'L' if side > 0 else 'R'}", verts, faces, ["Turnup"], thickness=0.0025)
+    print(f"  trail: cargo pockets from {CARGO_UP} above the knees, turn-ups {TURNUP} high")
+
+
 def build_all(body, shirt, eye_z, kit):
     global K
     K = kit
     build_vest(shirt)
+    build_overshirt(shirt)
     build_hat(body, eye_z)
     build_scarf(shirt)
     trousers = bpy.data.objects["Trousers"]
     build_patches(trousers)
     build_riding_boots(trousers)
+    build_trail(trousers)

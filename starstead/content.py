@@ -261,7 +261,11 @@ APPEARANCE_OPTIONS = {
     # eye colours: brown, dark brown, hazel, green, blue, grey
     "iris": ["#6a4a30", "#3e2a1e", "#8b6b3a", "#5f7b46", "#4c7896", "#7a8388"],
     "brows": ["soft", "straight", "arched", "angled", "bushy", "fine"],
-    "makeup": ["none", "soft-rose", "copper", "berry", "smoky"],
+    # her makeup, each part chosen on its own
+    "eyeshadow": ["none", "rose", "copper", "plum", "smoky"],
+    "eyeliner": ["none", "fine", "bold", "winged"],
+    "blush": ["none", "rose", "peach", "berry"],
+    "lipstick": ["none", "rose", "coral", "berry", "red"],
     "facial_hair": ["none", "stubble", "mustache", "goatee", "short-beard"],
     "jacket": ["#c9764a", "#4f7f86", "#6f8f5c", "#8a6aa8", "#c99a3e", "#b5545a"],
     "top": ["field-jacket", "work-vest", "overshirt"],
@@ -276,8 +280,16 @@ APPEARANCE_SLIDERS = {
     "ear_position": "Ear position", "ear_shape": "Ear shape", "ear_size": "Ear size",
 }
 BODY_SLIDERS = ("height", "build", "shoulders", "hips")
+# Before alpha 38 her makeup was one choice of four looks; a saved look keeps what it had, in parts.
+LEGACY_MAKEUP = {
+    "soft-rose": {"eyeshadow": "rose", "eyeliner": "fine", "blush": "rose", "lipstick": "rose"},
+    "copper": {"eyeshadow": "copper", "eyeliner": "fine", "blush": "peach", "lipstick": "coral"},
+    "berry": {"eyeshadow": "plum", "eyeliner": "fine", "blush": "berry", "lipstick": "berry"},
+    "smoky": {"eyeshadow": "smoky", "eyeliner": "bold", "blush": "rose", "lipstick": "rose"},
+}
 DEFAULT_APPEARANCE = {"gender": "male", "skin": "#e0b08a", "hair": "#5a3a26", "style": "short", "iris": "#6a4a30",
-                      "brows": "soft", "makeup": "none", "facial_hair": "none", "jacket": "#c9764a",
+                      "brows": "soft", "eyeshadow": "none", "eyeliner": "none", "blush": "none", "lipstick": "none",
+                      "facial_hair": "none", "jacket": "#c9764a",
                       "top": "field-jacket", "trousers": "work", "boots": "lace-up", "cosmetic": "",
                       **dict.fromkeys(APPEARANCE_SLIDERS, 50)}
 

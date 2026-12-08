@@ -42,6 +42,11 @@ BODIES = {
 
 FOOT_SETS = [288, 316, 317, 318, 319, 320, 321, 322]
 
+# the eyebrows sit this much lower than first modelled, just above the eye: Pete found them too
+# high, even with Brow height at its lowest (build_colonist.add_brows, and the export's
+# brow_height shape follows them)
+BROW_DROP = 0.013
+
 
 def marks(body):
     """The landmarks of a base body, before any of the build's changes."""

@@ -428,9 +428,10 @@ export function makeHuman(look) {
     const lid = new THREE.CatmullRomCurve3([[-0.88, 0.02, 0.011], [-0.52, 0.20, 0.15], [0.0, 0.305, 0.17],
       [0.52, 0.20, 0.142], [0.88, 0.02, 0.008]].map((p) => new THREE.Vector3(...p)));
     attach(eye, new THREE.TubeGeometry(lid, 14, 0.075, 6), { shadow: false }, "skin");
-    irises.push(attach(eye, sph(1, 14, 8), { z: 0.194, sx: 0.268, sy: 0.268, sz: 0.065, shadow: false }, mat("#694b32")));
-    attach(eye, sph(1, 12, 8), { z: 0.251, sx: 0.132, sy: 0.132, sz: 0.025, shadow: false }, mat("#27211a"));
-    attach(eye, sph(1, 10, 6), { x: -0.073, y: 0.090, z: 0.274, sx: 0.047, sy: 0.052, sz: 0.017, shadow: false }, mat("#ebe1d1"));
+    const irisX = side * 0.09;
+    irises.push(attach(eye, sph(1, 14, 8), { x: irisX, z: 0.194, sx: 0.268, sy: 0.268, sz: 0.065, shadow: false }, mat("#694b32")));
+    attach(eye, sph(1, 12, 8), { x: irisX, z: 0.251, sx: 0.132, sy: 0.132, sz: 0.025, shadow: false }, mat("#27211a"));
+    attach(eye, sph(1, 10, 6), { x: irisX - 0.073, y: 0.090, z: 0.274, sx: 0.047, sy: 0.052, sz: 0.017, shadow: false }, mat("#ebe1d1"));
     brows.push(attach(eye, sph(1, 14, 8), { y: 0.85, z: 0.035, sx: 0.91, sy: 0.151, sz: 0.235, rz: side * -0.06, shadow: false }, "brows"));
     if (side < 0) {
       // a drawn mouth: one easy line with a hint of a smile, as an animator would put it

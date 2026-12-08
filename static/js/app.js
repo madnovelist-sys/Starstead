@@ -20,6 +20,9 @@ const WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 // earned extras the colonist wears, so a locked one can be tried on in the Me page preview
 // (the glowmoth flies alongside in the game, so the preview has nothing to show for it)
 const TRY_ON = new Set(["scarf", "hat"]);
+// her makeup, chosen part by part, and the face choices that bring the preview in close
+const MAKEUP_PARTS = [["eyeshadow", "Eyeshadow"], ["eyeliner", "Eyeliner"], ["blush", "Blush"], ["lipstick", "Lipstick"]];
+const FACE_STYLES = new Set([...MAKEUP_PARTS.map(([key]) => key), "facial_hair"]);
 
 const ICON = {
   today: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
@@ -557,7 +560,8 @@ class App {
     const sliders = Object.entries(s.appearanceSliders);
     const bodySliders = sliders.filter(([key]) => BODY.includes(key)).map(range).join("");
     const faceSliders = sliders.filter(([key]) => !BODY.includes(key)).map(range).join("");
-    const faceStyle = look.gender === "female" ? choice("makeup", "Makeup") : choice("facial_hair", "Facial hair");
+    const faceStyle = look.gender === "female"
+      ? MAKEUP_PARTS.map(([key, label]) => choice(key, label)).join("") : choice("facial_hair", "Facial hair");
     const cosmetics = [{ id: "", name: "None", needs: 0 }, { id: "scarf", name: "Starlight scarf", needs: 1 }, { id: "hat", name: "Wayfarer hat", needs: 3 }, { id: "glowmoth", name: "Pet glowmoth", needs: 6 }];
     const done = me.optionalDone;
     const skillNames = { restoration: "Restoration", foraging: "Foraging", crafting: "Crafting", husbandry: "Husbandry", exploration: "Exploration" };
@@ -888,7 +892,7 @@ class App {
         $('[data-look-choice="gender"]')?.focus({ preventScroll: true });
         return;
       }
-      if (t.dataset.lookChoice === "makeup" || t.dataset.lookChoice === "facial_hair") {
+      if (FACE_STYLES.has(t.dataset.lookChoice)) {
         this.avatarCloseup = true;
         this.render();
         $(`[data-look-choice="${t.dataset.lookChoice}"]`)?.focus({ preventScroll: true });

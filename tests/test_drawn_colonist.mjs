@@ -4,6 +4,7 @@ import test from "node:test";
 import { GLTFLoader } from "../static/js/vendor/loaders/GLTFLoader.js";
 import { Box3, Color, DoubleSide, Mesh, MeshBasicMaterial, Quaternion, Raycaster, Scene, Vector3 } from "../static/js/vendor/three.min.js";
 import { colonistKind, drawnFits, EYE_Y, heightScale, makeColonist, makeDrawnColonist, useDrawnColonistModel } from "../static/js/game/drawn_colonist.js";
+import { faceOption } from "../static/js/game/face_options.js";
 import { View3D } from "../static/js/game/view3d.js";
 
 const GLB = {
@@ -34,9 +35,11 @@ test("the drawn figure wears every outfit the Me page offers, if its model has t
   assert.equal(drawnFits({ gender: "male", style: "short", top: "overshirt", trousers: "trail" }), true);
   assert.equal(drawnFits({ gender: "female" }), true);
   for (const style of STYLES) assert.equal(drawnFits({ style }), true, style);
-  const full = { pieces: new Set(["Vest", "Hat", "Scarf", "Patches", "Riding", "Laces"]) }, older = { pieces: new Set() };
+  const full = { pieces: new Set(["Vest", "Hat", "Scarf", "Patches", "Riding", "Laces", "Overshirt", "Front", "Cargo", "Turnups"]) };
+  const older = { pieces: new Set() };
   for (const look of [{ cosmetic: "hat" }, { cosmetic: "scarf" }, { cosmetic: "glowmoth" }, { top: "work-vest", cosmetic: "hat" },
-    { trousers: "patched" }, { boots: "riding" }, { trousers: "patched", boots: "riding" }]) {
+    { trousers: "patched" }, { boots: "riding" }, { trousers: "patched", boots: "riding" }, { top: "overshirt" },
+    { trousers: "trail" }, { top: "overshirt", trousers: "trail", boots: "riding" }]) {
     assert.equal(drawnFits(look, full), true, JSON.stringify(look));
   }
   assert.equal(drawnFits({ boots: "riding" }, older), false, "a model without riding boots keeps the classic figure for them");
@@ -44,6 +47,8 @@ test("the drawn figure wears every outfit the Me page offers, if its model has t
   assert.equal(drawnFits({ boots: "lace-up" }, older), true, "lace-ups need no piece of their own");
   assert.equal(drawnFits({ cosmetic: "hat" }, older), false, "a model without the hat keeps the classic figure for it");
   assert.equal(drawnFits({ top: "work-vest" }, older), false);
+  assert.equal(drawnFits({ top: "overshirt" }, older), false, "a model without the overshirt keeps the classic figure for it");
+  assert.equal(drawnFits({ trousers: "trail" }, older), false);
   assert.equal(drawnFits({ cosmetic: "glowmoth" }, older), true, "the glowmoth flies alongside any figure");
   assert.equal(drawnFits({ cosmetic: "something-new" }, full), false);
   assert.equal(colonistKind({}, false, null), "classic", "nothing changes before the model loads");
@@ -63,7 +68,9 @@ for (const gender of ["male", "female"]) {
     }
     for (const bone of ["Hips", "Spine", "Chest", "Neck", "Head"]) assert.ok(names.has(bone), bone);
     for (const style of STYLES) assert.ok(names.has(`Hair_${style}`), `Hair_${style}`);
-    for (const piece of ["Vest", "Hat", "Scarf", "Patches", "Riding", "Laces"]) assert.ok(names.has(piece), piece);
+    for (const piece of ["Vest", "Hat", "Scarf", "Patches", "Riding", "Laces", "Overshirt", "Front", "Cargo", "Turnups"]) {
+      assert.ok(names.has(piece), piece);
+    }
     const rig = json.nodes.find((n) => n.extras?.hand_L);
     assert.equal(rig?.extras.hand_L.length, 6);
     assert.equal(rig.extras.face_far.length, 13);
@@ -72,16 +79,18 @@ for (const gender of ["male", "female"]) {
     assert.equal(extras, 1, "nothing else from the base mesh's production files rides along");
     const keys = (mesh) => json.meshes.find((m) => m.name === mesh)?.extras?.targetNames || [];
     for (const k of ["build", "shoulders"]) assert.ok(keys("Shirt").includes(k), `shirt ${k}`);
-    for (const k of ["nose", "nose_width", "eyes", "brow_height"]) assert.ok(keys("Body").includes(k), `face ${k}`);
+    for (const k of ["nose", "nose_width", "eyes", "brow_height", "grip_L", "grip_R"]) assert.ok(keys("Body").includes(k), `body ${k}`);
     for (const k of BROWS) assert.ok(keys("Brows").includes(`brows_${k}`), `brows ${k}`);
     for (const k of ["build", "hips", "riding"]) assert.ok(keys("Trousers").includes(k), `trousers ${k}`);
     for (const k of ["build", "hips"]) assert.ok(keys("Riding").includes(k), `riding boots ${k}`);
     for (const style of STYLES.filter((s) => s !== "shaved")) assert.ok(keys(`Hair_${style}`).includes("hat"), `${style} under the hat`);
-    // long hair lies over the snug scarf on both bodies (shorter styles clear it, so need no shape)
-    assert.ok(keys("Hair_long").includes("scarf"), "long hair over the scarf");
+    // his long hair lies over the snug scarf (hers falls behind her shoulders and clears it, as
+    // shorter styles do, so needs no shape)
+    if (gender === "male") assert.ok(keys("Hair_long").includes("scarf"), "long hair over the scarf");
     // 5.8 MB with the hairstyles and sliders; the vest, hat and scarf (and the hair's room for
-    // them) added about 0.4 MB, the knee patches and riding boots (and the trousers' tuck) 0.25 MB
-    assert.ok(data.length < 6.5e6, `${(data.length / 1e6).toFixed(1)} MB is a lot to send to every tablet`);
+    // them) added about 0.4 MB, the knee patches and riding boots (and the trousers' tuck) 0.25 MB,
+    // the overshirt, the trail trousers' pockets and turn-ups and the hands' grip about 0.3 MB
+    assert.ok(data.length < 7.2e6, `${(data.length / 1e6).toFixed(1)} MB is a lot to send to every tablet`);
   });
 }
 
@@ -145,8 +154,26 @@ test("mouth shape raises the corners and lip thickness changes fullness independ
     const down = mouth({ mouth_shape: 0 }), up = mouth({ mouth_shape: 100 });
     assert.ok(up.corner - down.corner > 0.25, `${gender} corners move through the slider range`);
     assert.ok(Math.abs(up.thickness - down.thickness) < 0.02, "shape barely changes fullness in the center");
-    assert.ok(mouth({ lip_thickness: 100 }).thickness - mouth({ lip_thickness: 0 }).thickness > 0.10);
+    // the line lies in the groove between the lips, so it only thickens a little with them:
+    // fullness is measured on the lips themselves, the front of the skin just above and below it
+    assert.ok(mouth({ lip_thickness: 100 }).thickness > mouth({ lip_thickness: 0 }).thickness, `${gender} line follows`);
     const skin = P.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.userData.part === "Skin");
+    let mid = 0, n = 0;
+    for (let i = 0; i < pos.count; i++) if (Math.abs(pos.getX(i)) < 0.2) { mid += pos.getY(i); n++; }
+    mid /= n;
+    const sp = skin.geometry.attributes.position;
+    let top = -1, bottom = -1;
+    for (let i = 0; i < sp.count; i++) {
+      if (Math.abs(sp.getX(i)) > 0.15) continue;
+      const dy = sp.getY(i) - mid;
+      if (dy > 0.1 && dy < 0.35 && (top < 0 || sp.getZ(i) > sp.getZ(top))) top = i;
+      if (dy < -0.1 && dy > -0.35 && (bottom < 0 || sp.getZ(i) > sp.getZ(bottom))) bottom = i;
+    }
+    const fullness = (look) => {
+      P.setLook({ gender, ...look });
+      return skin.getVertexPosition(top, new Vector3()).y - skin.getVertexPosition(bottom, new Vector3()).y;
+    };
+    assert.ok(fullness({ lip_thickness: 100 }) - fullness({ lip_thickness: 0 }) > 0.25, `${gender} lips get fuller`);
     assert.ok(skin.morphTargetDictionary.mouth_shape !== undefined && skin.morphTargetDictionary.lip_thickness !== undefined);
     P.dispose();
   }
@@ -367,10 +394,11 @@ test("the vest, the hat and the scarf show when chosen, and the hair makes room 
     assert.equal(colour("Shirt"), "4f7f86", "the vest is the jacket colour");
     P.setLook({ gender, style: "long", cosmetic: "hat" });
     assert.deepEqual(["Vest", "Hat", "Scarf"].map(shown), [false, true, false], `${gender}: the hat`);
-    assert.deepEqual([hair("hat"), hair("scarf")], [1, 0], "the hair tucks into the hat");
+    // (her long hair clears the scarf, so has no shape for it)
+    assert.deepEqual([hair("hat"), hair("scarf") ?? 0], [1, 0], "the hair tucks into the hat");
     P.setLook({ gender, style: "long", cosmetic: "scarf" });
     assert.deepEqual(["Vest", "Hat", "Scarf"].map(shown), [false, false, true], `${gender}: the scarf`);
-    assert.deepEqual([hair("hat"), hair("scarf")], [0, 1], "the hair lies over the scarf");
+    assert.deepEqual([hair("hat"), hair("scarf") ?? 1], [0, 1], "the hair lies over the scarf");
     assert.equal(colour("Scarf"), "36426c");
     P.dispose();
   }
@@ -437,6 +465,98 @@ test("changing a classic outfit leaves its equipped tool's shading alone", async
   const paint = tool.material;
   P.setLook({ cosmetic: "something-new", jacket: "#178480" });
   assert.strictEqual(tool.material, paint);
+  P.dispose();
+});
+
+test("each part of her makeup is chosen on its own, and an older look's makeup shows in parts", async () => {
+  await loadModel("female");
+  const P = makeColonist({ gender: "female" });
+  const face = () => {
+    let material;
+    P.root.traverse((m) => { if (m.userData.part === "Skin") material = m.material; });
+    return material;
+  };
+  const clean = face(), seen = new Set([clean]);
+  for (const [key, value] of [["eyeshadow", "plum"], ["eyeliner", "fine"], ["eyeliner", "winged"], ["blush", "peach"], ["lipstick", "red"]]) {
+    P.setLook({ gender: "female", [key]: value });
+    assert.ok(!seen.has(face()), `${key} ${value} paints the face its own way`);
+    seen.add(face());
+  }
+  P.setLook({ gender: "female", eyeshadow: "none", eyeliner: "none", blush: "none", lipstick: "none" });
+  assert.equal(face(), clean, "none of each is a plain face");
+  P.setLook({ gender: "female", makeup: "copper" });
+  const old = face();
+  P.setLook({ gender: "female", eyeshadow: "copper", eyeliner: "fine", blush: "peach", lipstick: "coral" });
+  assert.equal(face(), old, "the old copper look is these four parts");
+  assert.deepEqual(faceOption({ gender: "female", eyeliner: "bold" }), { beard: 0, shadow: null, liner: 2, blush: null, lip: null });
+  assert.equal(faceOption({ gender: "male", lipstick: "red" }), null, "makeup is hers");
+  P.dispose();
+});
+
+test("the drawn model's eyes, lids, cheeks and lips are measured for her makeup", async () => {
+  {
+    await loadModel("female");
+    const P = makeDrawnColonist({ gender: "female", eyeliner: "winged" });
+    const paint = P.root.getObjectsByProperty("isSkinnedMesh", true).find((m) => m.userData.part === "Skin").material;
+    const shader = { uniforms: {}, vertexShader: "#include <common>\n#include <begin_vertex>", fragmentShader: "#include <common>\n#include <color_fragment>" };
+    paint.onBeforeCompile(shader);
+    const [cx, cy, cz, r] = shader.uniforms.uEyeBall.value.toArray();
+    assert.ok(cx > 1 && cx < 2.6 && r > 0.8 && r < 1.6, `eye at ${cx}, radius ${r}`);
+    const [from, step, inner] = shader.uniforms.uLidAz.value.toArray(), outer = shader.uniforms.uLidCorner.value.x;
+    assert.ok(inner < -0.2 && outer > 0.7 && outer < 1.6, `the eye opens from ${inner} to ${outer} radians round its centre`);
+    const up = shader.uniforms.uLidUp.value, low = shader.uniforms.uLidLow.value;
+    const k = Math.round((0 - from) / step);
+    assert.ok(up[k] > 0.1 && up[k] < 0.5 && low[k] < -0.2 && low[k] > -0.7, `straight ahead it opens from ${low[k]} to ${up[k]}`);
+    const cheek = shader.uniforms.uCheek.value;
+    assert.ok(cheek.y < cy && cheek.z > cz, "the cheekbone is below the eye and in front of it");
+    // the lips: the mouth line below the cheek, the lower lip fuller than the upper, the upper
+    // dipping a little at the middle (its bow), both narrowing to nothing at the corner
+    const [halfWidth] = shader.uniforms.uLipSpan.value.toArray(), lips = shader.uniforms.uLip.value;
+    assert.ok(halfWidth > 0.8 && halfWidth < 2, `the mouth is ${2 * halfWidth} across`);
+    const [line, above, below] = lips[0].toArray();
+    assert.ok(line < cheek.y - 1, `the mouth at ${line}`);
+    assert.ok(above > 0.2 && above < 0.8 && below > above && below < 1.2, `the lips reach ${above} up and ${below} down`);
+    assert.ok(lips.every((l, i) => i === 0 || l.z <= lips[i - 1].z), "the lower lip narrows toward the corner");
+    const peak = lips.reduce((best, l, i) => (l.y > lips[best].y ? i : best), 0);
+    assert.ok(peak > 0 && peak < lips.length / 3, "the upper lip is fullest either side of its bow");
+    assert.ok(lips.every((l, i) => i <= peak || l.y <= lips[i - 1].y), "and narrows from there to the corner");
+    assert.ok(lips.every((l) => Math.abs(l.x - line) < 0.4), "the mouth line runs level across, give or take its curve");
+    assert.deepEqual(lips.at(-1).toArray().slice(1), [0, 0]);
+    P.dispose();
+  }
+});
+
+test("the overshirt replaces the jacket's front, trail trousers turn up but not in riding boots, a tool is gripped", async () => {
+  await loadModel();
+  const P = makeDrawnColonist({ top: "overshirt", trousers: "trail" });
+  const shown = (name) => {
+    const meshes = P.root.getObjectByName(name)?.getObjectsByProperty("isMesh", true) || [];
+    assert.ok(meshes.length, `the model has ${name}`);
+    return meshes.every((m) => m.visible);
+  };
+  assert.equal(shown("Overshirt"), true);
+  assert.equal(shown("Front"), false, "the band collar, placket and pockets are under the overshirt");
+  assert.equal(shown("Cargo"), true);
+  assert.equal(shown("Turnups"), true);
+  P.setLook({ top: "field-jacket", trousers: "trail", boots: "riding" });
+  assert.equal(shown("Overshirt"), false);
+  assert.equal(shown("Front"), true);
+  assert.equal(shown("Turnups"), false, "the turn-ups would be inside the riding boots");
+  const grip = (side = "L") => {
+    let k = null;
+    P.root.traverse((m) => { if (m.morphTargetDictionary?.[`grip_${side}`] !== undefined) k = m.morphTargetInfluences[m.morphTargetDictionary[`grip_${side}`]]; });
+    return k;
+  };
+  // every shape starts off, whatever the file says, so neither hand is a fist until it holds something
+  assert.equal(grip("L"), 0);
+  assert.equal(grip("R"), 0);
+  P.animate({ moving: false, phase: 0, time: 0 });
+  assert.equal(grip(), 0, "an empty hand hangs open");
+  assert.equal(grip("R"), 0);
+  P.setTool("broom");
+  P.animate({ moving: false, phase: 0, time: 0 });
+  assert.equal(grip(), 1, "the hand closes round the tool");
+  assert.equal(grip("R"), 0, "the other hand stays relaxed");
   P.dispose();
 });
 
@@ -520,6 +640,33 @@ test("both painted faces show a smaller iris with a round pupil about half its w
     assert.ok(pupil.y / pupil.x > 0.78 && pupil.y / pupil.x < 1.23, `${gender} pupil width ${pupil.x}, height ${pupil.y}`);
     P.dispose();
   }
+});
+
+test("both eyes show a strip of white on the nose side of the iris", async () => {
+  const material = new MeshBasicMaterial({ side: DoubleSide });
+  const ray = new Raycaster(undefined, new Vector3(0, 0, -1));
+  for (const [gender, minimumWhite] of [["male", 0.20], ["female", 0.27]]) {
+    await loadModel(gender);
+    const P = makeDrawnColonist({ gender });
+    const eyes = P.faceDetail.filter((o) => ["Sclera", "Iris", "Pupil"].includes(o.userData.part))
+      .map((o) => Object.assign(new Mesh(o.geometry, material), { name: o.userData.part }));
+    const skin = P.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.userData.part === "Skin");
+    const lids = new Mesh(skin.geometry, material);
+    for (const side of [-1, 1]) {
+      let innerWhite, innerIris;
+      for (let i = 30; i < 104; i++) {
+        const x = i / 40;
+        ray.ray.origin.set(side * x, P.eyeY - 0.06, 18);
+        const eye = ray.intersectObjects(eyes)[0], lid = ray.intersectObject(lids)[0];
+        if (!eye || !lid || lid.distance < eye.distance) continue;
+        if (eye.object.name === "Sclera") innerWhite ??= x;
+        else { innerIris = x; break; }
+      }
+      assert.ok(innerIris - innerWhite >= minimumWhite, `${gender} side ${side}: ${innerIris - innerWhite} game units of inner sclera`);
+    }
+    P.dispose();
+  }
+  material.dispose();
 });
 
 test("she is her own model, a little shorter than him, and changing gender changes the body", async () => {
