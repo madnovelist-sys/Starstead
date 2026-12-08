@@ -131,6 +131,9 @@ def player(st, member_id):
     p.setdefault("coins", C.START_COINS)
     p.setdefault("goals", [])
     look = p["appearance"]
+    if "makeup" in look:                    # a look saved before makeup came in parts
+        for key, value in C.LEGACY_MAKEUP.get(look.pop("makeup"), {}).items():
+            look.setdefault(key, value)
     if C.DEFAULT_APPEARANCE.keys() - look.keys():
         p["appearance"] = {**C.DEFAULT_APPEARANCE, **look}
     if p["daily"]["day"] != st.day():

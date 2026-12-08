@@ -807,33 +807,30 @@ def wavy(body, H):
     part = 18
     part_locks("wavy", H, part, lift=0.013, width=0.052)
     end = (H.shoulder_z + 0.02) if fem else (K.B.chin + 0.005)
+    # hers reaches the shoulders: it falls behind them, not in front
     grid = sheet("Hair wavy sheet", H, np.linspace(58, 302, 23), lambda a: end - 0.012 * (1 - math.cos(math.radians(a))) / 2,
-                 rows=36, wave=0.017, lift=0.006)
+                 rows=36, wave=0.017, lift=0.006, behind=fem)
     ribbons("wavy", H, grid, start=3, width=0.06, lift=0.006, tip=0.016, curl=0.010, sway=0.011, waves=1.6)
     if fem:
         clip("Hair wavy clip", H, M(part + 16, hairline_v(H, part) + 10), M(part + 20, hairline_v(H, part) + 32), lift=0.016)
 
 
 def long(body, H):
-    """Parted near the middle, falling past the jaw and down the chest in front of the
-    shoulders, and to the shoulder blades behind, ending in pointed locks. Hers is fuller."""
+    """Parted near the middle, falling past the jaw and down the back to the shoulder blades,
+    all of it behind the shoulders (Pete: none of it in front), ending in pointed locks. Hers
+    is fuller."""
     fem = is_female()
     cap("Hair long cap", body, H.eye_z, base=0.004, top=0.006, rise=0.003)
     part = 12 if fem else 4
     part_locks("long", H, part, lift=0.009, width=0.056, end_el=22)
     fuller = 0.004 if fem else 0.0
-    front_end = H.shoulder_z - (0.10 if fem else 0.11)
     back_end = H.shoulder_z - (0.21 if fem else 0.20)
-    fronts = []
-    for name, cols in (("L", np.linspace(56, 112, 8)), ("R", np.linspace(248, 304, 8))):
-        fronts.append(sheet(f"Hair long front {name}", H, cols, lambda a: front_end + 0.05, rows=44, lift=0.003 + fuller,
-                            forward=0.07))
-    back = sheet("Hair long back", H, np.linspace(104, 256, 17), lambda a: back_end + 0.05, rows=44, lift=0.003 + fuller,
-                 spread=0.5)
+    # a little shorter at the sides, where it sweeps back past the shoulders, than down the back
+    bottom = lambda a: back_end + 0.05 + 0.035 * max(0.0, math.cos(math.radians(a)) + 0.35)
+    grid = sheet("Hair long sheet", H, np.linspace(56, 304, 31), bottom, rows=44, lift=0.003 + fuller,
+                 behind=True, spread=0.3)
     sway, waves = (0.011, 1.4) if fem else (0.006, 0.9)
-    for k, grid in enumerate(fronts):
-        ribbons(f"long front{'LR'[k]}", H, grid, width=0.05, tip=0.08, sway=sway, waves=waves, seed=4 + k)
-    ribbons("long back", H, back, width=0.058, tip=0.09, sway=sway, waves=waves, seed=6)
+    ribbons("long", H, grid, width=0.056, tip=0.09, sway=sway, waves=waves, seed=6)
 
 
 BUILDERS = {

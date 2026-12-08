@@ -28,8 +28,9 @@ from mathutils import Vector
 from mathutils.kdtree import KDTree
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from body_profile import MALE_MARKS, Profile  # noqa: E402
+from body_profile import BROW_DROP, MALE_MARKS, Profile  # noqa: E402
 from hair_styles import STYLES  # noqa: E402
+from hands import GRIP, GRIP_THUMB_IN, curl_fingers  # noqa: E402
 from outfits import GATHER, Hat, Scarf, riding_shafts  # noqa: E402
 
 B = Profile("male", MALE_MARKS)      # the body being exported; main() sets it from the build
@@ -46,7 +47,9 @@ ROLES = {
     "Brows": ["Brow.L", "Brow.R"],
     "Mouth": ["Mouth"],
     **{f"Hair_{style}": [f"Hair {style} "] for style in STYLES},
-    "Shirt": ["Shirt", "Collar", "Cuff", "Placket", "Button", "Pocket", "Undershirt"],
+    "Shirt": ["Shirt", "Cuff"],
+    # the shirt-jacket's front: its band collar, placket, buttons and pockets (hidden under the overshirt)
+    "Front": ["Collar", "Placket", "Button", "Pocket", "Undershirt"],
     "Trousers": ["Trousers"],
     "Boots": ["Boot", "Sole"],
     "Laces": ["Lace"],
@@ -55,12 +58,15 @@ ROLES = {
     "Scarf": ["Scarf "],
     "Patches": ["Patch "],
     "Riding": ["Riding "],
+    "Overshirt": ["Overshirt "],
+    "Cargo": ["Cargo "],
+    "Turnups": ["Turnup "],
 }
 HAIR_ROLES = tuple(f"Hair_{style}" for style in STYLES)
 HEAD_PIECES = ("Eye.", "Brow.", "Mouth", "Hat ")
-SHIRT_PIECES = ("Collar", "Cuff", "Placket", "Button", "Pocket", "Undershirt", "Vest ", "Scarf ")
+SHIRT_PIECES = ("Collar", "Cuff", "Placket", "Button", "Pocket", "Undershirt", "Vest ", "Scarf ", "Overshirt ")
 FOOT_PIECES = ("Boot", "Sole", "Lace")
-TROUSER_PIECES = ("Patch ",)
+TROUSER_PIECES = ("Patch ", "Cargo ", "Turnup ")
 
 
 def role_of(name):
@@ -381,7 +387,7 @@ def add_face_shapes(joined):
             g = sum(gauss(p, front[s], 0.024 * k, 0.03 * k, 0.024 * k) * (side == s) for s in (-1, 1))
             d[:, 0] = side * 0.006 * k * g * smoothstep(np.abs(x), 0.0, 0.02 * k)
         elif name == "brow_height":             # the brow ridge and brows lift
-            g = np.exp(-((z - (eye_z + 0.042 * k)) ** 2) / (2 * (0.014 * k) ** 2))
+            g = np.exp(-((z - (eye_z + (0.042 - BROW_DROP) * k)) ** 2) / (2 * (0.014 * k) ** 2))
             d[:, 2] = 0.005 * k * g * (1 - smoothstep(np.abs(x), 0.06 * k, 0.085 * k)) * smoothstep(-y, 0.03 * k, 0.07 * k)
         elif name in MOUTH_SLIDERS:
             # Apply the same local deformation to the lip line and the skin under it.
@@ -567,6 +573,18 @@ def add_body_shapes(joined, arm):
     arm["shoulder_shift"] = SHOULDER_SHIFT * SCALE
 
 
+def grip_fields(body):
+    """Each hand's "grip" shape (metres per vertex): its fingers closed round a handle, its thumb
+    in over them (hands.py). The game turns grip_L on while that hand holds a tool."""
+    me = body.data
+    co = np.array([(body.matrix_world @ v.co)[:] for v in me.vertices])
+    fields = {}
+    for side, s in ((1, "L"), (-1, "R")):
+        fields[f"grip_{s}"] = curl_fingers(me, co, GRIP, thumb_in=GRIP_THUMB_IN, sides=(side,)) - co
+        print(f"  grip {s}: fingertips move up to {np.linalg.norm(fields[f'grip_{s}'], axis=1).max() * 100:.1f} cm")
+    return fields
+
+
 def thin_hair(obj):
     """Fewer vertices: the modelled hair is far denser than the game needs."""
     n, most = len(obj.data.vertices), HAIR_POINTS_FOR.get(obj.name, HAIR_POINTS)
@@ -676,6 +694,7 @@ def main(out):
             assign(o, ws)
     for name in ("Shirt", "Trousers", "Body"):
         apply_modifiers(bpy.data.objects[name])
+    grip = grip_fields(bpy.data.objects["Body"])
     add_brow_shapes()
     # one object per role
     joined = {}
@@ -706,6 +725,7 @@ def main(out):
     eye_z = add_face_shapes(joined)
     add_body_shapes(joined, arm)
     add_outfit_shapes(joined, hat, scarf, shafts)
+    add_keys(joined["Body"], grip)
     arm["eye_y"] = eye_z * SCALE
     arm["face_far"] = face_far(eye_z)
     print("  eye height", round(arm["eye_y"], 2), "face egg", [round(v, 2) for v in arm["face_far"]])
@@ -724,6 +744,11 @@ def main(out):
         system = block.bl_system_properties_get() if hasattr(block, "bl_system_properties_get") else None
         for k in list(system.keys()) if system else []:
             del system[k]
+    # every shape off in the file: the game turns on the ones a look or a moment needs
+    for o in bpy.data.objects:
+        if o.type == "MESH" and o.data.shape_keys:
+            for k in o.data.shape_keys.key_blocks:
+                k.value = 0.0
     tris = 0
     for o in joined.values():
         o.data.calc_loop_triangles()

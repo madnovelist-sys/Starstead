@@ -163,16 +163,16 @@ function drawHead(ctx, look, turn, back, skin, hair) {
     if (turn < 0.92) {
       mark(ctx, `M${far - 1.65} ${-3.7 - brow} Q${far} ${-4.6 - brow} ${far + 1.5} ${-3.9 - brow}
         M${far - 1.35} -1.85 Q${far} -2.9 ${far + 1.35} -1.75`);
-      oval(ctx, far + 0.2, -1.9, 0.44, 0.44, iris);
-      oval(ctx, far + 0.2, -1.9, 0.23, 0.23, INK);
+      oval(ctx, far + 0.04, -1.9, 0.44, 0.44, iris);
+      oval(ctx, far + 0.04, -1.9, 0.23, 0.23, INK);
     }
     mark(ctx, `M${nx - 1.7} ${-4 - brow} Q${nx} ${-4.8 - brow} ${nx + 1.5} ${-4.1 - brow}
       M${nx - 1.5} -2 Q${nx} -3 ${nx + 1.35} -1.9
       M${fx + 1.4 + nose * 0.6} 1.9 l-1.25 0.32`);
     const cornerLift = 0.52 * mouthShape;
     mark(ctx, `M${mouth - 1.8} ${5.1 - cornerLift} q1.65 ${0.55 + cornerLift * 2} 3.15 -0.25`, INK, 0.55 * (1 + lipThickness * 0.52));
-    oval(ctx, nx + 0.22, -2, 0.50, 0.50, iris);
-    oval(ctx, nx + 0.22, -2, 0.26, 0.26, INK);
+    oval(ctx, nx + 0.38, -2, 0.50, 0.50, iris);
+    oval(ctx, nx + 0.38, -2, 0.26, 0.26, INK);
     mark(ctx, `M${nx - 1.35} -0.15 q0.9 0.4 1.85 -0.05 M${chin - 0.5} 6.75 q1 0.42 2.05 -0.2`, dark, 0.42);
     ctx.save();
     const earScale = 1 + ((look.ear_size ?? 50) - 50) * 0.0048;

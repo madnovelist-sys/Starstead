@@ -22,8 +22,9 @@ from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from body_profile import FOOT_SETS as _FOOT_SETS, MALE_MARKS, Profile, marks as base_marks, which_body  # noqa: E402
+from body_profile import BROW_DROP, FOOT_SETS as _FOOT_SETS, MALE_MARKS, Profile, marks as base_marks, which_body  # noqa: E402
 import hair_styles  # noqa: E402
+import hands  # noqa: E402
 import outfits  # noqa: E402
 
 # The game's default look (models3d.js makeHuman): skin, jacket, hair and work trousers.
@@ -42,7 +43,7 @@ COLOURS = {
     "Lips": "#c28466",
     "Trim": "#a9633e",       # the jacket colour x 0.84, as the game darkens it for trim
     "Brass": "#ae9571",
-    "Sole": "#372f26",
+    "Sole": "#46382b",
     "Laces": "#ac9374",
     # the shirt-jacket's sleeves, collar and cuffs: in the jacket's colours, or the shirt's cream
     # under the work vest (the game paints them; outfits.py)
@@ -57,6 +58,9 @@ COLOURS = {
     "Patch": "#657270",      # the patched trousers' knee patches
     "Stitch": "#c9b791",     #   and the stitching round them
     "BootCuff": "#4f3a29",   # the riding boots' turned-down tops (the game darkens the boot colour)
+    "Tee": "#ddd2bd",        # the cream tee under the open overshirt
+    "Cargo": "#655543",      # the trail trousers' pocket flaps and turn-ups (the trousers' colour, darker)
+    "Turnup": "#655543",
 }
 HEAD_SCALE = 0.88          # about 6.3 heads tall without hair, as on the model sheet
 CHIN_Z, NECK_Z = 1.475, 1.41
@@ -203,6 +207,36 @@ def slim_torso(body, amount):
     me.update()
 
 
+THIGH_SLIM = 0.24      # how much of the outer half of his thighs comes in at mid-thigh
+
+
+def slim_male_thighs(body):
+    """His trouser legs bulged out at mid-thigh, past a straight line from the hip to the knee.
+    Bring the outer half of each thigh in toward the leg's middle, most at mid-thigh; the inside
+    of the leg, the knee and the hip stay where they are."""
+    me = body.data
+    co = np.empty((len(me.vertices), 3))
+    me.vertices.foreach_get("co", co.ravel())
+    x, z = co[:, 0], co[:, 2]
+    w = smoothstep(z, B.Z(0.50), B.Z(0.61)) * (1 - smoothstep(z, B.Z(0.71), B.Z(0.86)))
+    for side in (-1, 1):
+        leg = (np.sign(x) == side) & (np.abs(x) < 0.25) & (w > 0)        # not the hanging hands
+        idx = np.where(leg)[0]
+        bins = np.arange(B.Z(0.46), B.Z(0.90), 0.02)
+        zs, cx = [], []
+        for z0 in bins:
+            ring = idx[np.abs(z[idx] - z0) < 0.012]
+            if len(ring) >= 6:
+                zs.append(z0)
+                cx.append(0.5 * (x[ring].min() + x[ring].max()))
+        centre = np.interp(z[idx], zs, cx)
+        out = (x[idx] - centre) * side                                     # outward from the middle
+        squeeze = THIGH_SLIM * w[idx] * smoothstep(out, 0.0, 0.035)
+        x[idx] = centre + side * out * (1 - squeeze)
+    me.vertices.foreach_set("co", co.ravel())
+    me.update()
+
+
 def relax_male_torso(body):
     """Soften the lower-back hollow and bring the front of the rib cage over the waist."""
     me = body.data
@@ -222,88 +256,13 @@ def relax_male_torso(body):
 
 
 # Each finger's segments, knuckle to tip, as base-mesh face sets; 273 is the palm, 359 the thumb's root.
-FINGERS = {
-    "index": (278, 283, 282), "middle": (277, 279, 272), "ring": (280, 274, 275),
-    "little": (281, 286, 276), "thumb": (285, 284),
-}
-# a relaxed hand: each joint bends a little more toward the little finger (degrees, knuckle first)
-CURL = {"index": (8, 14, 7), "middle": (10, 17, 9), "ring": (12, 20, 10), "little": (14, 23, 11), "thumb": (6, 12)}
-PALM, THUMB_ROOT = 273, 359
-
-
-def rotate_about(points, pivot, axis, angles):
-    """Rotate each point about the line through `pivot` along `axis` by its own angle (radians)."""
-    axis = axis / np.linalg.norm(axis)
-    p = points - pivot
-    c, s = np.cos(angles)[:, None], np.sin(angles)[:, None]
-    return pivot + p * c + np.cross(axis, p) * s + axis * (p @ axis)[:, None] * (1 - c)
-
-
 def relax_hands(body):
-    """The base mesh holds its hands flat with the fingers spread. Curl the fingers gently and
-    draw them together, so the hands hang the way a resting hand does."""
+    """Curl the fingers gently and draw them together, so the hands hang the way a resting hand
+    does (hands.py)."""
     me = body.data
     co = np.zeros(len(me.vertices) * 3)
     me.vertices.foreach_get("co", co)
-    co = co.reshape(-1, 3)
-    sets = np.zeros(len(me.polygons), dtype=np.int32)
-    me.attributes[".sculpt_face_set"].data.foreach_get("value", sets)
-    verts_of = {}
-    for poly in me.polygons:
-        verts_of.setdefault(int(sets[poly.index]), set()).update(poly.vertices)
-    edges = np.zeros(len(me.edges) * 2, dtype=np.int64)
-    me.edges.foreach_get("vertices", edges)
-    a, b = edges[0::2], edges[1::2]
-    degree = np.bincount(np.concatenate([a, b]), minlength=len(co)).astype(np.float64)
-    degree[degree == 0] = 1
-
-    def soften(w, passes=3):
-        """Blend a 0/1 weight across a few rings of neighbours, so joints bend without a crease."""
-        for _ in range(passes):
-            total = np.zeros_like(w)
-            np.add.at(total, a, w[b])
-            np.add.at(total, b, w[a])
-            w = 0.5 * w + 0.5 * total / degree
-        return w
-
-    for side in (-1, 1):
-        mine = co[:, 0] * side > 0.2
-        part = {s: np.array(sorted(i for i in verts_of[s] if mine[i])) for s in [PALM, THUMB_ROOT, *sum(FINGERS.values(), ())]}
-
-        def joint(s1, s2):
-            return co[np.intersect1d(part[s1], part[s2])].mean(axis=0)
-        hand = np.concatenate([part[PALM], *(part[s] for s in sum(FINGERS.values(), ()))])
-        centre = co[hand].mean(axis=0)
-        normal = np.linalg.svd(co[hand] - centre)[2][2]
-        if normal[0] * side > 0:          # the palm faces the leg
-            normal = -normal
-        mcp = {f: joint(PALM if f != "thumb" else THUMB_ROOT, segs[0]) for f, segs in FINGERS.items()}
-        direction = {f: co[part[segs[-1]]].mean(axis=0) - mcp[f] for f, segs in FINGERS.items()}
-        direction = {f: d / np.linalg.norm(d) for f, d in direction.items()}
-        middle = direction["middle"]
-        moved = co.copy()
-        for f, segs in FINGERS.items():
-            d = direction[f]
-            curl_axis = np.cross(d, normal)
-            joints = [mcp[f]] + [joint(segs[k], segs[k + 1]) for k in range(len(segs) - 1)]
-            # the finger's segments beyond each joint, softened across the joint
-            beyond = []
-            for k in range(len(segs)):
-                w = np.zeros(len(co))
-                for s in segs[k:]:
-                    w[part[s]] = 1.0
-                beyond.append(soften(w, 4 if k == 0 else 2))
-            # tip first, so each rotation carries the bends below it
-            for k in reversed(range(len(segs))):
-                sel = beyond[k] > 1e-3
-                angles = math.radians(CURL[f][k]) * beyond[k][sel]
-                moved[sel] = rotate_about(moved[sel], joints[k], curl_axis, angles)
-            if f != "thumb":
-                # close the fan: turn the finger in the palm's plane, partway toward the middle finger
-                spread = math.atan2(np.dot(normal, np.cross(middle, d)), np.dot(middle, d))
-                sel = beyond[0] > 1e-3
-                moved[sel] = rotate_about(moved[sel], joints[0], normal, -0.45 * spread * beyond[0][sel])
-        co[mine] = moved[mine]
+    co = hands.curl_fingers(me, co.reshape(-1, 3), hands.RELAXED, close=0.45)
     me.vertices.foreach_set("co", co.ravel())
     me.update()
 
@@ -425,9 +384,43 @@ def shape_face(body):
         mesh.update()
 
 
+# The base body's lips are full and the lower one heavy: each lip's height from the mouth line
+# shrinks by these fractions (upper, lower), and the lower lip sits this much further back (metres).
+LIP_THIN = (0.18, 0.30)
+LIP_BACK = 0.0012
+
+
+def shape_lips(body, mouth_z):
+    """Thinner lips: every point of the lips moves toward the mouth line, the lower lip's most, the
+    change fading out past the corners, toward the nose and into the fold above the chin; and the
+    lower lip's fullest part draws back a little."""
+    bpy.context.view_layer.update()
+    k = B.head_ratio()
+    m = np.array(body.matrix_world)
+    axes, origin = m[:3, :3], m[:3, 3]
+    me = body.data
+    local = np.array([v.co[:] for v in me.vertices])
+    p = local @ axes.T + origin
+    x, y, z = p.T
+    h = z - mouth_z
+    middle = (np.abs(x) < 0.003 * k) & (np.abs(h) < 0.004 * k)
+    front = y[middle].min()
+    across = np.abs(x) / (0.026 * k)
+    w = (1 - smoothstep(across, 0.85, 1.35)) * (1 - smoothstep(y - front, 0.018 * k, 0.032 * k))
+    upper = (h > 0) * (1 - smoothstep(h, 0.010 * k, 0.018 * k))
+    lower = (h <= 0) * (1 - smoothstep(-h, 0.016 * k, 0.027 * k))
+    p[:, 2] -= h * w * (LIP_THIN[0] * upper + LIP_THIN[1] * lower)
+    p[:, 1] += LIP_BACK * k * w * (h <= 0) * np.exp(-((h + 0.008 * k) / (0.006 * k)) ** 2)
+    me.vertices.foreach_set("co", ((p - origin) @ np.linalg.inv(axes).T).ravel())
+    me.update()
+
+
 def paint_eyes(body):
-    """Sclera, a brown iris and a dark pupil, by angle from the eye's forward axis (-Y)."""
+    """Paint the iris and pupil slightly outward from the forward axis (-Y)."""
+    outward = math.radians(5.5)
     for eye in body.children:
+        side = math.copysign(1, eye.matrix_world.translation.x)
+        gaze = eye.matrix_world.to_quaternion().inverted() @ Vector((side * math.sin(outward), -math.cos(outward), 0))
         me = eye.data
         me.materials.clear()
         for name in ("Sclera", "Iris", "Pupil"):
@@ -435,7 +428,7 @@ def paint_eyes(body):
         idx = []
         for poly in me.polygons:
             d = Vector(poly.center).normalized()
-            angle = math.degrees(d.angle(Vector((0, -1, 0))))
+            angle = math.degrees(d.angle(gaze))
             # Leave some sclera around the iris and give the pupil a broader,
             # round center instead of a small point in a wide field of color.
             idx.append(2 if angle < 12.2 else 1 if angle < 22.2 else 0)
@@ -518,15 +511,44 @@ def add_brows(body, tree, eye_z):
             for i in range(14):
                 t = i / 13
                 rise, width = line(t)
-                pts.append((side * (0.012 + dx + 0.058 * t), eye_z + rise - 0.004))
+                pts.append((side * (0.012 + dx + 0.058 * t), eye_z + rise - 0.004 - BROW_DROP))
                 widths.append(width * B.brow)
             name = "Brow" if shape == "soft" else f"BrowShape {shape}"
             obj = surface_strip(f"{name}.{'L' if side > 0 else 'R'}", tree, pts, widths, 0.0012, "Brows")
             obj.hide_render = obj.hide_viewport = shape != "soft"      # only the usual brows show in renders
 
 
+def groove(tree, near_z, x, reach):
+    """How high the line between the lips is at `x`, within `reach` (metres) of `near_z`: the most
+    marked dip in the face's profile there, the lips standing out on both sides of it (the deepest
+    point alone can be the slope under the lower lip)."""
+    zs = np.arange(near_z - reach - 0.0016, near_z + reach + 0.0016 + 1e-9, 0.0002)
+    ys = []
+    for z in zs:
+        hit = tree.ray_cast(Vector((x, -0.5, z)), Vector((0, 1, 0)))
+        ys.append(hit[0].y if hit[0] is not None else -np.inf)
+    ys = np.array(ys)
+    best, best_z = 0.0, near_z
+    for i in range(8, len(zs) - 8):
+        if abs(zs[i] - near_z) > reach:
+            continue
+        # how far it sits back from the most forward point of the lip below and of the lip above
+        dip = min(ys[i] - ys[i - 8:i].min(), ys[i] - ys[i + 1:i + 9].min())
+        if dip > best:
+            best, best_z = dip, float(zs[i])
+    return best_z
+
+
 def add_mouth(tree, mouth_z):
-    pts = [(x, mouth_z + 0.0008 * math.cos(2.6 * math.pi * x / 0.024)) for x in np.linspace(-0.024, 0.024, 17)]
+    """The line between the lips, laid in the groove between them: at each point across the mouth
+    the deepest point of the profile near the line, followed out from the middle and smoothed."""
+    xs = np.linspace(0.0, 0.024, 9)
+    zs, z = [], groove(tree, mouth_z, 0.0, 0.002)
+    for x in xs:
+        z = groove(tree, z, x, 0.0015)
+        zs.append(z)
+    zs = np.convolve(np.pad(zs, 1, mode="edge"), [0.25, 0.5, 0.25], mode="valid")
+    pts = [(x, float(np.interp(abs(x), xs, zs))) for x in np.linspace(-0.024, 0.024, 17)]
     widths = [0.0005 + 0.0032 * (1 - abs(x) / 0.024) for x, _ in pts]
     surface_strip("Mouth", tree, pts, widths, 0.0011, "Lips", thickness=0.0004)
 
@@ -597,6 +619,88 @@ def tidy_garment(obj, passes, hems, iron=0, repuff=0.0):
         co += normals.reshape(-1, 3) * repuff * movable[:, None]
         me.vertices.foreach_set("co", co.ravel())
         me.update()
+
+
+def straight_legs(trousers):
+    """Hang each trouser leg straight below the knee, round and one width all the way down a straight
+    line, so the hem falls level just over the boot top. (Ironed and puffed, the cloth kept the base
+    body's widening where its ankle meets the foot, and the hems flared.) The legs are told apart by
+    which tube a point is on, not which side of the middle: her hems reach past it."""
+    me = trousers.data
+    n = len(me.vertices)
+    co = np.zeros(n * 3)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    knee = B.Z(0.50)
+    low = co[:, 2] < knee + 0.06
+    edges = np.zeros(len(me.edges) * 2, dtype=np.int64)
+    me.edges.foreach_get("vertices", edges)
+    a, b = edges[0::2], edges[1::2]
+    keep = low[a] & low[b]
+    # the lower legs' connected pieces: one tube each
+    parent = np.arange(n)
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for i, j in zip(a[keep], b[keep]):
+        ri, rj = find(i), find(j)
+        if ri != rj:
+            parent[ri] = rj
+    roots = np.array([find(i) for i in range(n)])
+    pieces = [np.where(low & (roots == r))[0] for r in np.unique(roots[low])]
+    legs = []
+    for idx in sorted(pieces, key=len)[-2:]:
+        z = co[idx, 2]
+        hem = z.min()
+        # the leg's line: through the middle of its rings between the hem and the knee
+        zs, cs = [], []
+        for z0 in np.arange(hem + 0.04, knee - 0.02, 0.02):
+            ring = idx[np.abs(z - z0) < 0.01]
+            if len(ring) >= 6:
+                zs.append(z0)
+                cs.append(co[ring, :2].mean(axis=0))
+        zs, cs = np.array(zs), np.array(cs)
+        fit = [np.polyfit(zs, cs[:, k], 1) for k in (0, 1)]
+        axis = np.stack([np.polyval(fit[0], z), np.polyval(fit[1], z)], axis=1)
+        d = co[idx, :2] - axis
+        r = np.linalg.norm(d, axis=1)
+        # its width: the shin's, where the leg already hangs straight
+        shin = (z > B.Z(0.20)) & (z < B.Z(0.40))
+        width = np.median(r[shin])
+        w = 1 - smoothstep(z, knee - 0.06, knee + 0.05)
+        new_r = r + (width - r) * w
+        co[idx, :2] = axis + d * (new_r / np.maximum(r, 1e-6))[:, None]
+        legs.append((idx[z < knee - 0.06], fit, width))
+        print(f"  trouser leg at x {axis[:, 0].mean():+.3f}: {width * 100:.1f} cm round below the knee, hem at {hem:.3f}")
+    # even out the points round each leg: where her hem curled in past the middle, pulling it onto
+    # the circle stacked points together, and the rig's weighting can't solve a mesh like that
+    rim = np.zeros(n, dtype=bool)
+    faces_of = {}
+    for poly in me.polygons:
+        for e in poly.edge_keys:
+            faces_of[e] = faces_of.get(e, 0) + 1
+    for (i, j), count in faces_of.items():
+        if count == 1:
+            rim[i] = rim[j] = True
+    along_rim = rim[a] & rim[b]
+    for _ in range(12):
+        total, count = np.zeros_like(co), np.zeros(n)
+        for x, y, use in ((a, b, ~rim[a] | along_rim), (b, a, ~rim[b] | along_rim)):
+            np.add.at(total, x[use], co[y[use]])
+            np.add.at(count, x[use], 1)
+        mean = total / np.maximum(count, 1)[:, None]
+        for idx, fit, width in legs:
+            moved = co[idx] + 0.5 * (mean[idx] - co[idx])
+            moved[rim[idx], 2] = co[idx[rim[idx]], 2]           # the hem stays level
+            axis = np.stack([np.polyval(fit[0], moved[:, 2]), np.polyval(fit[1], moved[:, 2])], axis=1)
+            d = moved[:, :2] - axis
+            moved[:, :2] = axis + d * (width / np.maximum(np.linalg.norm(d, axis=1), 1e-6))[:, None]
+            co[idx] = moved
+    me.vertices.foreach_set("co", co.ravel())
+    me.update()
 
 
 def shape_bust(shirt):
@@ -820,6 +924,10 @@ def dress_shirt(shirt, body_tree):
     surface_patch("Undershirt", body_tree, -0.016, 0.016, neck_z - 0.02, neck_z + 0.014, 0.004, "Undershirt", n=6)
 
 
+SOLE = 0.008         # the sole's thickness (Pete found a 2 cm slab, then 1.2 cm, too heavy)
+SOLE_OUT = 0.0008    # how far it stands out past the boot: just enough to read as a sole
+
+
 def boot(side, ankle, toe_y, heel_y):
     """A chunky lace-up work boot: a merged ankle, heel, foot and toe box, on a thick lug sole."""
     mb = bpy.data.metaballs.new(f"Boot {side}")
@@ -851,15 +959,42 @@ def boot(side, ankle, toe_y, heel_y):
     me.name = f"Boot {side}"
     # flatten the bottom onto the sole
     for v in me.vertices:
-        if v.co.z < 0.016:
-            v.co.z = 0.016
+        if v.co.z < SOLE - 0.002:
+            v.co.z = SOLE - 0.002
+    # the sides come straight down to the sole from the boot's widest, as a boot's upper meets its
+    # welt, rather than rounding in under it like a ball's: below the widest, the sides move out to
+    # its outline, and the flat underside grows with them, all of a piece
+    co = np.array([v.co[:] for v in me.vertices])
+    foot = co[co[:, 2] < 0.05, :2].mean(axis=0)
+    d = co[:, :2] - foot
+    r, ang = np.linalg.norm(d, axis=1), np.arctan2(d[:, 1], d[:, 0])
+    bins = np.linspace(-math.pi, math.pi, 49)
+    centres = (bins[:-1] + bins[1:]) / 2
+    which = np.clip(np.digitize(ang, bins) - 1, 0, 47)
+
+    def outline(sel):
+        # a part's reach round the foot, smoothed round it, at each point's own direction
+        reach = np.array([r[sel & (which == k)].max(initial=0.0) for k in range(48)])
+        reach = np.where(reach > 0, reach, reach[reach > 0].mean())
+        reach = np.convolve(np.concatenate([reach[-2:], reach, reach[:2]]), [0.1, 0.2, 0.4, 0.2, 0.1], mode="valid")
+        return np.interp(ang, centres, reach, period=2 * math.pi)
+    widest = outline((co[:, 2] > 0.012) & (co[:, 2] < 0.05))
+    under = co[:, 2] < SOLE - 0.0019
+    rim = outline(under)
+    w = 1 - smoothstep(co[:, 2], 0.022, 0.04)
+    new_r = np.where(under, r * np.maximum(1.0, widest / np.maximum(rim, 1e-6)),
+                     np.where(r < widest, r + (widest - r) * w, r))
+    co[:, :2] = foot + d * (new_r / np.maximum(r, 1e-6))[:, None]
+    me.vertices.foreach_set("co", co.ravel())
+    me.update()
     me.materials.append(material("Boots"))
     for poly in me.polygons:
         poly.use_smooth = True
     obj = bpy.data.objects.new(f"Boot {side}", me)
     bpy.context.scene.collection.objects.link(obj)
-    # the sole: the boot's footprint, a little proud of it all round, 2 cm thick
-    pts = np.array([(v.co.x, v.co.y) for v in me.vertices if v.co.z < 0.03])
+    # the sole: the boot's outline where they meet, just proud of it all round, and thin (traced
+    # from the boot's widest point lower down, it stood out as a ledge under the rounded toe)
+    pts = np.array([(v.co.x, v.co.y) for v in me.vertices if v.co.z < SOLE + 0.004])
     centre = pts.mean(axis=0)
     angles = np.arctan2(pts[:, 1] - centre[1], pts[:, 0] - centre[0])
     radii = np.linalg.norm(pts - centre, axis=1)
@@ -867,8 +1002,8 @@ def boot(side, ankle, toe_y, heel_y):
     for a in np.linspace(-math.pi, math.pi, 48, endpoint=False):
         near = np.abs((angles - a + math.pi) % (2 * math.pi) - math.pi) < 0.12
         r = radii[near].max() if near.any() else radii.mean()
-        ring.append((centre[0] + math.cos(a) * (r + 0.006), centre[1] + math.sin(a) * (r + 0.006)))
-    verts = [(x, y, 0.0) for x, y in ring] + [(x, y, 0.02) for x, y in ring]
+        ring.append((centre[0] + math.cos(a) * (r + SOLE_OUT), centre[1] + math.sin(a) * (r + SOLE_OUT)))
+    verts = [(x, y, 0.0) for x, y in ring] + [(x, y, SOLE) for x, y in ring]
     n = len(ring)
     faces = [tuple(range(n))[::-1], tuple(range(n, 2 * n))]
     faces += [(i, (i + 1) % n, n + (i + 1) % n, n + i) for i in range(n)]
@@ -878,7 +1013,7 @@ def boot(side, ankle, toe_y, heel_y):
     sole = bpy.data.objects.new(f"Sole {side}", sme)
     bpy.context.scene.collection.objects.link(sole)
     bevel = sole.modifiers.new("Rounded", "BEVEL")
-    bevel.width = 0.004
+    bevel.width = 0.002
     bevel.segments = 2
     # laces: four short bars across the instep
     deps = bpy.context.evaluated_depsgraph_get()
@@ -950,16 +1085,21 @@ def main(out, kind=None):
     scale_head(body)
     shrink_ears(body, B.ears)
     shape_face(body)
+    # the lips thin toward the groove between them, where the base body has it
+    mouth_z = groove(head_bvh(body), CHIN_Z + (mouth_z - CHIN_Z) * HEAD_SCALE, 0.0, 0.006)
+    shape_lips(body, mouth_z)
     slim_torso(body, B.slim)
     if B.kind == "male":
         relax_male_torso(body)
     paint_and_puff(body)
+    if B.kind == "male":
+        slim_male_thighs(body)
     paint_eyes(body)
     tree = head_bvh(body)
     bpy.context.view_layer.update()
     eye_z = body.children[0].matrix_world.translation.z
     add_brows(body, tree, eye_z)
-    add_mouth(tree, CHIN_Z + (mouth_z - CHIN_Z) * HEAD_SCALE)
+    add_mouth(tree, mouth_z)
     # garments: the clothed parts of the body become their own pieces, and the boots are rebuilt
     shirt = split_by_material(body, ["Shirt", "Undershirt"], "Shirt")
     trousers = split_by_material(body, ["Trousers"], "Trousers")
@@ -967,6 +1107,7 @@ def main(out, kind=None):
     bpy.data.objects.remove(bpy.data.objects["Old feet"])
     tidy_garment(shirt, 60, {"bottom", "top", "sides"}, iron=25, repuff=0.004)
     tidy_garment(trousers, 20, {"bottom", "top"})
+    straight_legs(trousers)
     shape_bust(shirt)
     outfits.K = sys.modules[__name__]
     outfits.mark_sleeves(shirt)

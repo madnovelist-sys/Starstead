@@ -1,4 +1,6 @@
-# Starstead 1.0 (alpha 37) · Hand-drawn
+# Starstead 1.0 (alpha 38) · Hand-drawn
+
+**New in alpha 38 (overshirt, trail trousers and makeup by part).** In **Me → Appearance → Clothing**, the Overshirt is now its own shirt, worn open over a cream tee with its own collar, buttons and pockets. Trail trousers have a cargo pocket on each thigh and turned-up cuffs, and they tuck into riding boots. All the trousers now hang straight from the knee and finish just over the boot, and the boots have thin, neat soles. Hands rest with a gentle curl, and the hand holding a tool closes round it. Her makeup is now four separate choices: **Eyeshadow**, **Eyeliner** (fine, bold or winged), **Blush** and **Lipstick**. Each one follows the shape of her face. A look saved with one of the old makeup sets keeps it, split into its four parts. Her lips are a little thinner and more natural. Also: his thighs are slimmer, long hair falls behind the shoulders, the eyebrows sit just above the eyes, and the pupils sit slightly farther toward the outer corners, leaving more white beside the nose.
 
 **New in alpha 37 (patched trousers and riding boots).** In **Me → Appearance → Clothing**, Patched trousers now have worn patches stitched on both knees. Riding boots are now tall leather boots that come up to just below the knee, with a darker turned-down top. Your trousers tuck into them. Both work with the vest, the hat and the scarf.
 

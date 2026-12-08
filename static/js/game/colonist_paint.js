@@ -11,6 +11,7 @@ const finishes = {
 const ramps = new Map();
 const paint = new Map();
 const classicPaint = new WeakMap();
+const LINER = "#2b2024";      // the eyeliner's colour
 
 function ramp(finish) {
   if (ramps.has(finish)) return ramps.get(finish);
@@ -88,10 +89,33 @@ float smallFaceFill(vec3 position) {
 }
 `;
 
+export const LIDS = 32;     // azimuths the eyelid table is measured at (drawn_colonist.js faceFeatures)
+export const LIP_COLS = 16; // columns the lips' outline is given at, from the middle of the mouth out
+
 const FACE_MARKS = /* glsl */`
-uniform vec4 uFaceStyle; // beard shape, makeup strength, mouth width, unused
+#define LIDS ${LIDS}
+#define LIP_COLS ${LIP_COLS}
+uniform vec4 uFaceStyle; // beard shape, unused, mouth width, unused
 uniform vec2 uMouthAdjust; // the classic figure's corner lift and lip volume
-uniform vec3 uLipColor, uCheekColor, uEyeColor, uBeardColor;
+uniform vec3 uLipColor, uCheekColor, uEyeColor, uBeardColor, uLinerColor;
+uniform vec4 uMakeup;    // eyeshadow on, eyeliner (0 none, 1 fine, 2 bold, 3 winged), blush on, lipstick on
+// The drawn colonist's features, measured from its model, in its mesh space (the left side; the
+// right mirrors it). The classic figure has none (a zero radius) and keeps its painted ovals.
+uniform vec4 uEyeBall;   // the left eye's centre and radius
+uniform vec3 uLidAz;     // the lid table's first azimuth and step, and the eye's inner corner (radians)
+uniform vec3 uLidCorner; // the outer corner's azimuth, and the upper and lower lids' edges there
+uniform float uLidUp[LIDS], uLidLow[LIDS];   // the eye's opening: its upper and lower edges' elevations
+uniform vec4 uCheek;     // the cheekbone's apex, and the blush's size
+uniform vec2 uLipSpan;   // half the mouth's width, and how far back the lips' paint reaches
+uniform vec3 uLip[LIP_COLS + 1];   // from the middle of the mouth to its corner: the mouth line's
+                                   // height, and the lips' reach above and below it
+
+vec2 lidEdges(float az) {
+  float f = clamp((az - uLidAz.x) / uLidAz.y, 0.0, float(LIDS) - 1.001);
+  int i = int(f);
+  float t = f - float(i);
+  return vec2(mix(uLidUp[i], uLidUp[i + 1], t), mix(uLidLow[i], uLidLow[i + 1], t));
+}
 
 vec3 faceMarks(vec3 skin, vec3 position, float grain) {
   vec3 p = facePosition(position);
@@ -105,17 +129,83 @@ vec3 faceMarks(vec3 skin, vec3 position, float grain) {
   float lipArea = (1.0 - smoothstep(1.0, 1.65, acrossMouth)) * (1.0 - smoothstep(0.22, 1.03, abs(p.y + 3.15)));
   p.y -= lipArea * (uMouthAdjust.x * smoothstep(0.22, 1.0, acrossMouth) + uMouthAdjust.y * (p.y + 3.15));
   if (finish < 0.5) {
-    float eyeX = x - uFaceFrame.x;
-    float lid = 0.55 - 0.26 * pow(clamp(abs(eyeX), 0.0, 1.0), 1.7);
-    float shadow = paintedShape(vec2(eyeX, p.y - lid), vec2(0.95, 0.39), 0.55);
-    float lash = paintedShape(vec2(eyeX, p.y - lid + 0.26), vec2(0.88, 0.14), 0.45);
-    float rouge = paintedShape(vec2(x - uFaceFrame.x - 0.85, p.y + 1.22 - 0.22 * (x - 2.2)), vec2(1.1, 0.65), 0.75);
-    float upper = paintedShape(vec2(x, p.y + 3.02 + 0.31 * x), vec2(mouth, 0.23), 0.30);
-    float lower = paintedShape(vec2(x, p.y + 3.34 - 0.12 * x), vec2(mouth * 0.88, 0.25), 0.45);
-    float amount = uFaceStyle.y * front;
-    skin = mix(skin, uCheekColor, rouge * amount * 0.43);
-    skin = mix(skin, uEyeColor, max(shadow * 0.63, lash * 0.83) * amount);
-    return mix(skin, uLipColor, max(upper, lower * 0.88) * amount * 0.89);
+    float shadow, liner, blush;
+    vec3 side = vec3(abs(position.x), position.yz);
+    if (uEyeBall.w > 0.0) {
+      // Around the eye, by direction from its centre: the paint follows the lids as modelled.
+      vec3 q = side - uEyeBall.xyz;
+      float d = length(q), az = atan(q.x, q.z), el = atan(q.y, length(q.xz));
+      vec2 lid = lidEdges(az);
+      float along = (az - uLidAz.z) / (uLidCorner.x - uLidAz.z);    // 0 at the inner corner, 1 at the outer
+      float near = 1.0 - smoothstep(uEyeBall.w * 1.5, uEyeBall.w * 2.0, d);
+      float above = el - lid.x;
+      // eyeshadow: over the lid, up toward the crease, reaching higher and out past the outer corner
+      float reach = mix(0.25, 0.36, clamp(along, 0.0, 1.0));
+      shadow = smoothstep(-0.05, 0.0, above) * (1.0 - smoothstep(reach * 0.55, reach, above))
+        * smoothstep(-0.10, 0.18, along) * (1.0 - smoothstep(1.05, 1.32, along)) * near;
+      // eyeliner along the lashes, thickening toward the outer corner. Its width is height above the
+      // lash line as seen from the front: by angle round the eye, the lid just above the lashes is a
+      // sliver and it folds higher up, so the line came out as a hairline or two strips.
+      float bold = step(1.5, uMakeup.y);
+      float rise = side.y - (uEyeBall.y + uEyeBall.w * 1.04 * sin(lid.x));
+      float w = uEyeBall.w * mix(mix(0.06, 0.09, bold), mix(0.11, 0.19, bold), clamp(along, 0.0, 1.0));
+      // It reaches down over the lid's rim, below the measured edge, to the eye itself (the eyeball is
+      // its own mesh, so the paint stops there): stopped at the edge, a band of bare rim showed under
+      // it and it read as a crease. Never past halfway down the opening, where the corners narrow.
+      float rim = max(-0.18, 0.5 * (lid.y - lid.x));
+      liner = smoothstep(rim - 0.03, rim, above) * (1.0 - smoothstep(w * 0.8, w, rise))
+        * smoothstep(0.05, 0.18, along) * (1.0 - smoothstep(0.97, 1.03, along));
+      if (uMakeup.y > 2.5) {
+        // the wing: out of the line's end at the outer corner, up and out, tapering to a point
+        float t = (az - uLidCorner.x) / 0.32;
+        float low = uEyeBall.w * (-0.02 + 0.30 * t);
+        float high = mix(w, low, t);
+        liner = max(liner, step(-0.04, t) * step(t, 1.0) * smoothstep(low - 0.03, low, rise)
+          * (1.0 - smoothstep(high - 0.03, high, rise)));
+      }
+      if (uMakeup.y > 1.5) {
+        // bold and winged line the outer half of the lower lid too
+        float below = lid.y - el;
+        liner = max(liner, smoothstep(-0.05, -0.015, below) * (1.0 - smoothstep(0.025, 0.045, below))
+          * smoothstep(0.42, 0.75, along) * (1.0 - smoothstep(0.97, 1.03, along)));
+      }
+      liner *= near * step(0.5, uMakeup.y);
+      // blush on the cheekbone, swept up toward the temple: an egg round its apex, so it wraps the cheek
+      vec3 c = side - uCheek.xyz;
+      vec2 sweep = vec2(0.91, 0.42);
+      float e = length(vec3(dot(c.xy, sweep) / 1.35, dot(c.xy, vec2(-sweep.y, sweep.x)) / 0.8, c.z / 1.1) / uCheek.w);
+      blush = 1.0 - smoothstep(0.2, 1.0, e);
+    } else {
+      float eyeX = x - uFaceFrame.x;
+      float lidY = 0.55 - 0.26 * pow(clamp(abs(eyeX), 0.0, 1.0), 1.7);
+      shadow = paintedShape(vec2(eyeX, p.y - lidY), vec2(0.95, 0.39), 0.55) * front;
+      liner = paintedShape(vec2(eyeX, p.y - lidY + 0.26), vec2(0.88, 0.14 * (uMakeup.y > 1.5 ? 1.4 : 1.0)), 0.45)
+        * front * step(0.5, uMakeup.y);
+      blush = paintedShape(vec2(x - uFaceFrame.x - 0.85, p.y + 1.22 - 0.22 * (x - 2.2)), vec2(1.1, 0.65), 0.75) * front;
+    }
+    float lips;
+    if (uLipSpan.x > 0.0) {
+      // the lips as modelled: between their measured edges, column by column out to the corners
+      float u = side.x / uLipSpan.x;
+      float f = clamp(u * float(LIP_COLS), 0.0, float(LIP_COLS) - 0.001);
+      int i = int(f);
+      vec3 l = mix(uLip[i], uLip[i + 1], f - float(i));
+      float dy = side.y - l.x;
+      lips = smoothstep(-0.03, 0.03, l.y - dy) * smoothstep(-0.03, 0.03, l.z + dy)
+        * (1.0 - smoothstep(0.96, 1.02, u)) * step(uLipSpan.y, side.z);
+    } else {
+      float upper = paintedShape(vec2(x, p.y + 3.02 + 0.31 * x), vec2(mouth, 0.23), 0.30);
+      float lower = paintedShape(vec2(x, p.y + 3.34 - 0.12 * x), vec2(mouth * 0.88, 0.25), 0.45);
+      lips = max(upper, lower * 0.88) * front;
+    }
+    // on deeper skin, blush (and lipstick, a little) darkens with it, a flush rather than a pale patch
+    float depth = dot(skin, vec3(0.2126, 0.7152, 0.0722));
+    vec3 cheek = uCheekColor * min(1.0, mix(1.0, depth / max(dot(uCheekColor, vec3(0.2126, 0.7152, 0.0722)), 0.001), 0.6));
+    vec3 lip = uLipColor * min(1.0, mix(1.0, depth / max(dot(uLipColor, vec3(0.2126, 0.7152, 0.0722)), 0.001), 0.3));
+    skin = mix(skin, cheek, blush * 0.42 * uMakeup.z);
+    skin = mix(skin, uEyeColor, shadow * 0.7 * uMakeup.x);
+    skin = mix(skin, uLinerColor, liner * 0.9);
+    return mix(skin, lip, lips * 0.85 * uMakeup.w);
   }
 
   // A soft pair of arcs runs along the upper lip with a shallow dip at the philtrum.
@@ -170,13 +260,23 @@ function finishMaterial(material, finish, face = null, smallFace = null) {
     if (frame) shader.uniforms.uFaceFrame = { value: new THREE.Vector4(...frame.slice(0, 4)) };
     if (smallFace) shader.uniforms.uMouthWidth = { value: frame[4] };
     if (face) {
-      const { style } = face;
-      shader.uniforms.uFaceStyle = { value: new THREE.Vector4(style.beard, style.strength || 0, frame[4], 0) };
+      const { style } = face, f = face.features;
+      shader.uniforms.uFaceStyle = { value: new THREE.Vector4(style.beard, 0, frame[4], 0) };
       shader.uniforms.uMouthAdjust = { value: new THREE.Vector2(frame[5] ?? 0, frame[6] ?? 0) };
+      shader.uniforms.uMakeup = { value: new THREE.Vector4(style.shadow ? 1 : 0, style.liner || 0, style.blush ? 1 : 0, style.lip ? 1 : 0) };
       shader.uniforms.uLipColor = { value: new THREE.Color(style.lip || 0) };
-      shader.uniforms.uCheekColor = { value: new THREE.Color(style.cheek || 0) };
-      shader.uniforms.uEyeColor = { value: new THREE.Color(style.eye || 0) };
+      shader.uniforms.uCheekColor = { value: new THREE.Color(style.blush || 0) };
+      shader.uniforms.uEyeColor = { value: new THREE.Color(style.shadow || 0) };
+      shader.uniforms.uLinerColor = { value: new THREE.Color(LINER) };
       shader.uniforms.uBeardColor = { value: new THREE.Color(style.hair || 0) };
+      shader.uniforms.uEyeBall = { value: new THREE.Vector4(...(f?.eye || [0, 0, 0, 0])) };
+      shader.uniforms.uLidAz = { value: new THREE.Vector3(...(f?.lidAz || [0, 1, 0])) };
+      shader.uniforms.uLidCorner = { value: new THREE.Vector3(...(f?.lidCorner || [1, 0, 0])) };
+      shader.uniforms.uLidUp = { value: f?.lidUp || new Array(LIDS).fill(0) };
+      shader.uniforms.uLidLow = { value: f?.lidLow || new Array(LIDS).fill(0) };
+      shader.uniforms.uCheek = { value: new THREE.Vector4(...(f?.cheek || [0, 0, 0, 1])) };
+      shader.uniforms.uLipSpan = { value: new THREE.Vector2(...(f?.lipSpan || [0, 0])) };
+      shader.uniforms.uLip = { value: (f?.lips || new Array(LIP_COLS + 1).fill([0, 0, 0])).map((l) => new THREE.Vector3(...l)) };
     }
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\nvarying vec3 vPaintPosition;")
@@ -202,16 +302,20 @@ function finishMaterial(material, finish, face = null, smallFace = null) {
 }
 
 // the drawn colonist's fabrics (the rest, brass, boots and the hatband's leather, are "detail")
-const CLOTH = new Set(["Shirt", "Trim", "Trousers", "Undershirt", "Sleeves", "Collar", "Cuff", "VestShirt", "Felt", "Scarf", "ScarfStripe", "Patch"]);
+const CLOTH = new Set(["Shirt", "Trim", "Trousers", "Undershirt", "Sleeves", "Collar", "Cuff", "VestShirt", "Felt", "Scarf", "ScarfStripe", "Patch",
+  "Tee", "Cargo", "Turnup"]);
 
-export function colonistPaint(part, color, frame, style, small = false) {
+/** A drawn colonist's paint for one of its parts. On the skin, `frame` places the face's marks and
+ * `style` is the look's makeup or facial hair (face_options.js); `features` are the eyes, lids and
+ * cheeks measured from the model (drawn_colonist.js), so the makeup lies on them. */
+export function colonistPaint(part, color, frame, style, small = false, features = null) {
   const finish = part === "Skin" ? "skin"
     : part === "Hair" || part === "Stubble" || part === "Brows" ? "hair"
     : CLOTH.has(part) ? "cloth"
     : "detail";
-  const face = part === "Skin" && frame && style ? { frame, style } : null;
+  const face = part === "Skin" && frame && style ? { frame, style, features } : null;
   const smallFace = part === "Skin" && small ? frame : null;
-  const key = `${finish}:${color}:${face ? JSON.stringify(face) : ""}:${smallFace ? smallFace.join(",") : ""}`;
+  const key = `${finish}:${color}:${face ? JSON.stringify({ frame, style, features: features?.id }) : ""}:${smallFace ? smallFace.join(",") : ""}`;
   if (!paint.has(key)) paint.set(key, finishMaterial(new CelMaterial({ color }), finish, face, smallFace));
   return paint.get(key);
 }

@@ -17,7 +17,7 @@ import * as THREE from "../vendor/three.min.js";
 import { GLTFLoader } from "../vendor/loaders/GLTFLoader.js";
 import { clone as cloneSkinned } from "../vendor/utils/SkeletonUtils.js";
 import * as M from "./models3d.js";
-import { colonistPaint, paintClassicColonist } from "./colonist_paint.js";
+import { colonistPaint, LIDS, LIP_COLS, paintClassicColonist } from "./colonist_paint.js";
 import { faceOption } from "./face_options.js";
 import { makeStrideTorso, poseStride, strideLeg } from "./colonist_stride.js";
 
@@ -29,13 +29,14 @@ const HAND_SCALE = 0.8;        // the base mesh's hands are big for a figure thi
 const GRIP = 2.4;               // from the wrist to where a tool sits in the palm
 const TROUSERS = { work: "#484f55", patched: "#555c54", trail: "#76634e" };
 const SHIRT = "#d8cab0";        // the cream shirt under the work vest (the classic figure's too)
-const FIXED = { Undershirt: "#e4d4b8", Sclera: "#d7c6af", Pupil: "#1e1712",
-  Brass: "#ae9571", Sole: "#372f26", Laces: "#ac9374", VestShirt: SHIRT,
+const FIXED = { Undershirt: "#e4d4b8", Sclera: "#d7c6af", Pupil: "#1e1712", Tee: "#ddd2bd",
+  Brass: "#ae9571", Sole: "#46382b", Laces: "#ac9374", VestShirt: SHIRT,
   Felt: "#7a624b", Hatband: "#4c3a2d", Scarf: "#36426c", ScarfStripe: "#e5cc88", Patch: "#657270", Stitch: "#c9b791" };
 // the pieces each look option shows (named in the model), and the cosmetics the model can wear
-// (the glowmoth flies alongside, so any figure has it); the lace-up boots' laces are a piece too,
-// hidden under riding boots
-const PIECES = ["Vest", "Hat", "Scarf", "Patches", "Riding", "Laces"];
+// (the glowmoth flies alongside, so any figure has it); the lace-up boots' laces and the
+// shirt-jacket's front (its band collar, placket, buttons and pockets) are pieces too, hidden
+// under riding boots and the overshirt
+const PIECES = ["Vest", "Hat", "Scarf", "Patches", "Riding", "Laces", "Overshirt", "Front", "Cargo", "Turnups"];
 const COSMETICS = new Set(["", "hat", "scarf", "glowmoth"]);
 const FACE_PARTS = new Set(["Sclera", "Iris", "Pupil", "Brows", "Lips"]);
 // the Me page's face and body sliders: each is a shape on the model, at full strength when the
@@ -85,10 +86,13 @@ export function onDrawnColonistReady(fn) {
   listeners.add(fn);
 }
 
-/** The model pieces a look needs: the vest's, the hat or the scarf, the knee patches, the riding boots. */
+/** The model pieces a look needs: the vest's or the overshirt's, the hat or the scarf, the knee
+ * patches or the trail trousers' cargo pockets and turn-ups (not in riding boots), the riding boots. */
 function piecesFor(look) {
-  return [look.top === "work-vest" && "Vest", look.cosmetic === "hat" && "Hat", look.cosmetic === "scarf" && "Scarf",
-    look.trousers === "patched" && "Patches", look.boots === "riding" && "Riding"].filter(Boolean);
+  const riding = look.boots === "riding", trail = look.trousers === "trail";
+  return [look.top === "work-vest" && "Vest", look.top === "overshirt" && "Overshirt", look.cosmetic === "hat" && "Hat",
+    look.cosmetic === "scarf" && "Scarf", look.trousers === "patched" && "Patches", trail && "Cargo",
+    trail && !riding && "Turnups", riding && "Riding"].filter(Boolean);
 }
 
 /** Whether the drawn figure can show a look as chosen: every look the Me page offers, if the
@@ -169,11 +173,16 @@ function prepare(scene) {
   scene.traverse((o) => {
     if (!o.isMesh) return;
     if (o.material.name === "Skin") skinFar = roundedFace(o.geometry, face);
-    if (o.material.name === "Iris") {
+    if (o.material.name === "Sclera") {
       const p = o.geometry.attributes.position;
-      let sum = 0;
-      for (let i = 0; i < p.count; i++) sum += Math.abs(p.getX(i));
-      eyeX = sum / p.count;
+      let inner = Infinity, outer = -Infinity;
+      for (let i = 0; i < p.count; i++) {
+        const x = Math.abs(p.getX(i));
+        inner = Math.min(inner, x);
+        outer = Math.max(outer, x);
+      }
+      // Keep painted eyelids centered over the socket when the iris moves.
+      eyeX = (inner + outer) / 2;
     }
     if (o.material.name === "Lips") {
       o.geometry.computeBoundingBox();
@@ -185,8 +194,167 @@ function prepare(scene) {
   const faceFrame = mouth ? [eyeX, eyeY, mouth.y, mouth.z, lip.max.x] : null;
   const pieces = new Set();
   scene.traverse((o) => { if (PIECES.includes(o.name)) pieces.add(o.name); });
+  const features = mouth ? faceFeatures(scene, eyeX, eyeY, lip) : null;
   return { scene, restWorld, restPos, parentWorld, order, armFix, skinFar, armShift,
-    shoulderShift: notes.shoulder_shift || 0, eyeY, faceFrame, pieces };
+    shoulderShift: notes.shoulder_shift || 0, eyeY, faceFrame, features, pieces };
+}
+
+let featureCount = 0;
+const DEG = Math.PI / 180;
+const LID_FROM = -60 * DEG, LID_STEP = 5 * DEG;
+
+/** Where the makeup goes on this model, measured from it (the left side, in its mesh space; the
+ * right is its mirror image):
+ *   eye        the eyeball's centre and radius
+ *   lidUp, lidLow   the eye's opening seen from its centre: the upper and lower lids' edges, as
+ *              elevations (radians), at azimuths from LID_FROM every LID_STEP (round from the nose)
+ *   lidAz      LID_FROM, LID_STEP and the inner corner's azimuth; lidCorner, the outer corner's
+ *              azimuth and the two lids' edges there
+ *   cheek      the cheekbone's apex, under the eye, and the blush's size
+ *   lipSpan, lips   half the mouth's width and how far back the lips are; and at LIP_COLS + 1
+ *              columns from the middle of the mouth to its corner, the mouth line's height and the
+ *              lips' reach above and below it (see lipShape) */
+function faceFeatures(scene, eyeX, eyeY, lipBox) {
+  const mouthY = lipBox.getCenter(new THREE.Vector3()).y;
+  const eye = new Map();
+  let skin = null, skinGeometry = null, lipGeometry = null;
+  scene.traverse((o) => {
+    if (!o.isMesh) return;
+    const name = o.material.name;
+    if (name === "Skin") { skinGeometry = o.geometry; skin = o.geometry.attributes.position; }
+    if (name === "Lips") lipGeometry = o.geometry;
+    if (!["Sclera", "Iris", "Pupil"].includes(name)) return;
+    const p = o.geometry.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      if (p.getX(i) <= 0) continue;
+      const v = new THREE.Vector3().fromBufferAttribute(p, i);
+      // glTF repeats vertices where two eye colors meet. Count each position
+      // once so changing the colors does not shift the measured eyeball.
+      eye.set(`${v.x},${v.y},${v.z}`, v);
+    }
+  });
+  if (!skin || !eye.size) return null;
+  const points = [...eye.values()];
+  const c = points.reduce((a, v) => a.add(v), new THREE.Vector3()).divideScalar(points.length);
+  const radii = points.map((v) => v.distanceTo(c)).sort((a, b) => a - b);
+  const R = radii[radii.length >> 1];
+  // the skin round the eye, by direction from its centre
+  const bins = Array.from({ length: LIDS }, () => []);
+  const q = new THREE.Vector3();
+  for (let i = 0; i < skin.count; i++) {
+    q.fromBufferAttribute(skin, i);
+    if (q.x <= 0) continue;
+    q.sub(c);
+    if (q.length() > R + 0.8) continue;
+    const az = Math.atan2(q.x, q.z), el = Math.atan2(q.y, Math.hypot(q.x, q.z));
+    if (Math.abs(el) > 62 * DEG) continue;
+    const f = (az - LID_FROM) / LID_STEP;
+    for (let k = Math.max(0, Math.ceil(f - 1.2)); k <= Math.min(LIDS - 1, Math.floor(f + 1.2)); k++) bins[k].push(el);
+  }
+  // in each direction, the opening is the widest gap in the skin round the eye's middle
+  const up = new Array(LIDS).fill(null), low = new Array(LIDS).fill(null);
+  bins.forEach((els, k) => {
+    els.sort((a, b) => a - b);
+    let best = 0;
+    for (let i = 1; i < els.length; i++) {
+      const gap = els[i] - els[i - 1], mid = (els[i] + els[i - 1]) / 2;
+      if (gap > best && mid > -35 * DEG && mid < 25 * DEG) { best = gap; up[k] = els[i]; low[k] = els[i - 1]; }
+    }
+    if (best < 8 * DEG) up[k] = low[k] = null;
+  });
+  // the longest run of open directions is the eye; beyond its corners the lids meet
+  let start = -1, len = 0;
+  for (let k = 0, run = 0; k < LIDS; k++) {
+    run = up[k] === null ? 0 : run + 1;
+    if (run > len) { len = run; start = k - run + 1; }
+  }
+  if (len < 4) return null;
+  const end = start + len - 1;
+  for (let k = 0; k < LIDS; k++) {
+    const j = Math.min(end, Math.max(start, k));
+    if (k !== j) { up[k] = low[k] = (up[j] + low[j]) / 2; }
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    for (const a of [up, low]) {
+      const b = a.slice();
+      for (let k = 0; k < LIDS; k++) a[k] = (b[Math.max(0, k - 1)] + 2 * b[k] + b[Math.min(LIDS - 1, k + 1)]) / 4;
+    }
+  }
+  const inner = LID_FROM + (start - 0.5) * LID_STEP, outer = LID_FROM + (end + 0.5) * LID_STEP;
+  // the cheekbone: the front of the face a little below and outside the eye
+  const target = new THREE.Vector2(eyeX * 1.12, eyeY - 0.45 * (eyeY - mouthY));
+  let apex = null;
+  for (let i = 0; i < skin.count; i++) {
+    const x = skin.getX(i), y = skin.getY(i), z = skin.getZ(i);
+    if (x <= 0 || Math.hypot(x - target.x, y - target.y) > 0.4) continue;
+    if (!apex || z > apex[2]) apex = [x, y, z];
+  }
+  return {
+    id: ++featureCount, eye: [c.x, c.y, c.z, R], lidUp: up, lidLow: low,
+    lidAz: [LID_FROM, LID_STEP, inner], lidCorner: [outer, up[end], low[end]],
+    cheek: apex ? [...apex, 0.36 * (eyeY - mouthY)] : [target.x, target.y, c.z, 0.36 * (eyeY - mouthY)],
+    ...lipShape(skinGeometry, lipGeometry),
+  };
+}
+
+/** The lips' outline. The mouth line is the Lips strip, the dark line between the lips; the lower
+ * lip's edge, from the skin's profile down the face at a few columns near the middle, is where it
+ * rolls under, the steepest fall below its bulge.
+ * The upper lip has no edge to find (its front runs up flat almost to the nose), so the outline is
+ * drawn as lips are: the upper lip about two thirds the lower's height with a gentle bow at the
+ * middle, and both narrowing to a point at the corners. */
+const LIP_UPPER = 0.62;
+function lipShape(geometry, strip) {
+  const pos = geometry.attributes.position, index = geometry.index, sp = strip.attributes.position;
+  // the strip as modelled (a bounding box would take in the face sliders' shapes too)
+  let W = 0, y0 = 0, front = -Infinity;
+  for (let i = 0; i < sp.count; i++) {
+    W = Math.max(W, Math.abs(sp.getX(i)));
+    y0 += sp.getY(i) / sp.count;
+    front = Math.max(front, sp.getZ(i));
+  }
+  const near = (i) => pos.getX(i) > -0.3 && pos.getX(i) < W + 0.3 && Math.abs(pos.getY(i) - y0) < 1.7 && pos.getZ(i) > front - 2.2;
+  const tris = [];
+  for (let t = 0, n = index ? index.count : pos.count; t < n; t += 3) {
+    const v = [0, 1, 2].map((k) => (index ? index.getX(t + k) : t + k));
+    if (v.every(near)) tris.push(...v);
+  }
+  const part = new THREE.BufferGeometry();
+  part.setAttribute("position", pos);
+  part.setIndex(tris);
+  const mesh = new THREE.Mesh(part, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  const ray = new THREE.Raycaster(), from = new THREE.Vector3(), back = new THREE.Vector3(0, 0, -1);
+  const STEP = 0.05, TOP = y0 + 0.4, ROWS = 36;
+  // the mouth line's height across the mouth, from the strip's points (both sides, mirrored)
+  const lineAt = (x) => {
+    let sum = 0, count = 0;
+    for (let i = 0; i < sp.count; i++) {
+      if (Math.abs(Math.abs(sp.getX(i)) - x) > W / LIP_COLS) continue;
+      sum += sp.getY(i);
+      count++;
+    }
+    return count ? sum / count : y0;
+  };
+  const lows = [0, 0.12, 0.24].map((u) => {
+    const line = lineAt(W * u), z = [];
+    for (let r = 0; r < ROWS; r++) {
+      ray.set(from.set(W * u, TOP - r * STEP, front + 5), back);
+      z.push(ray.intersectObject(mesh)[0]?.point.z ?? -Infinity);
+    }
+    const start = Math.ceil((TOP - line) / STEP) + 1;
+    let roll = start;
+    for (let r = start; r < ROWS - 2; r++) if (z[r] - z[r + 2] > z[roll] - z[roll + 2]) roll = r;
+    return TOP - (roll + 1) * STEP > line - 1.5 ? line - (TOP - (roll + 1) * STEP) : 0.4;
+  });
+  part.dispose();
+  const full = lows.sort((p, q) => p - q)[1];
+  const lips = [];
+  for (let k = 0; k <= LIP_COLS; k++) {
+    const u = k / LIP_COLS, taper = 1 - u * u;
+    const bow = 1 - 0.12 * Math.exp(-((u / 0.13) ** 2));
+    lips.push([lineAt(Math.min(u, 0.97) * W), LIP_UPPER * full * bow * taper ** 0.7, full * taper ** 0.75]);
+  }
+  return { lipSpan: [W, front - 1.0], lips };
 }
 
 // At game distance the face's small shapes (nose, eye sockets, cheeks) are a few pixels across,
@@ -247,6 +415,8 @@ export function makeDrawnColonist(look) {
     // a style is one mesh, or a group of them when it has more than one material (brass, stubble);
     // so is each outfit piece (the hat's felt and band)
     if (o.isMesh) {
+      // every shape starts off (the file may carry them on); the look and the moment turn them on
+      o.morphTargetInfluences?.fill(0);
       const top = o.parent?.name?.startsWith("Hair_") ? o.parent : o.name.startsWith("Hair_") ? o : null;
       if (top) (hair[top.name.slice(5)] ||= []).push(o);
       const piece = PIECES.includes(o.parent?.name) ? o.parent.name : PIECES.includes(o.name) ? o.name : null;
@@ -301,6 +471,8 @@ export function makeDrawnColonist(look) {
   R.elbows[1].add(R.fruit);
   R.fruit.visible = false;
   R.faceDetail = meshes.filter((m) => FACE_PARTS.has(m.userData.part));
+  // the hand that holds a tool closes round it (the model's grip_L shape)
+  const gripping = meshes.filter((m) => m.morphTargetDictionary && "grip_L" in m.morphTargetDictionary);
 
   // ---- posing: each bone's turn, in the figure's frame, then into the skeleton's own terms
   const turn = {}, current = {};
@@ -349,14 +521,15 @@ export function makeDrawnColonist(look) {
       Brows: darker(tint === "#e8dcc2" ? skin : tint, 0.59), Lips: lipsFor(skin),
       Trousers: TROUSERS[L.trousers] || TROUSERS.work, Boots: riding ? "#57412f" : "#6b4a32",
       BootCuff: darker(riding ? "#57412f" : "#6b4a32", 0.78),
+      Cargo: darker(TROUSERS[L.trousers] || TROUSERS.work, 0.86), Turnup: darker(TROUSERS[L.trousers] || TROUSERS.work, 0.86),
     };
     const face = faceOption(L);
-    skinPaint = colonistPaint("Skin", skin, src.faceFrame, face);
-    smallSkinPaint = colonistPaint("Skin", skin, src.faceFrame, face, true);
+    skinPaint = colonistPaint("Skin", skin, src.faceFrame, face, false, src.features);
+    smallSkinPaint = colonistPaint("Skin", skin, src.faceFrame, face, true, src.features);
     for (const m of meshes) m.material = m.userData.part === "Skin" ? (R.inkDetail === false ? smallSkinPaint : skinPaint)
       : colonistPaint(m.userData.part, colours[m.userData.part] || jacket, src.faceFrame, face);
     for (const [name, parts] of Object.entries(hair)) for (const m of parts) m.visible = name === style;
-    const worn = [...piecesFor(L), !riding && "Laces"];
+    const worn = [...piecesFor(L), !riding && "Laces", L.top !== "overshirt" && "Front"];
     for (const [name, parts] of Object.entries(pieces)) for (const m of parts) m.visible = worn.includes(name);
     for (const m of meshes) {
       const shapes = m.morphTargetDictionary;
@@ -440,6 +613,11 @@ export function makeDrawnColonist(look) {
     body.position.y -= crouch;
     R.toolSlot.visible = !!(R.toolKind && R.toolKind !== "hand" && !(act === "scrub" && s.longReach));
     R.fruit.visible = act === "offer";
+    const grip = R.toolSlot.visible ? 1 : R.fruit.visible ? 0.55 : 0;
+    for (const m of gripping) {
+      m.morphTargetInfluences[m.morphTargetDictionary.grip_L] = grip;
+      m.morphTargetInfluences[m.morphTargetDictionary.grip_R] = 0;
+    }
     pose(walking);
   };
 
