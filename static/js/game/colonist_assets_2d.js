@@ -107,6 +107,209 @@ function makeCanvas(w, h) {
   return c;
 }
 
+const smooth = (e0, e1, x) => {
+  const t = clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+/**
+ * How much each pixel of a garment sprite takes the chosen colour, 0 to 1. `d` is the sprite's
+ * RGBA, `md` its mask's RGBA (the mask is in the alpha). The masks that came with the painted
+ * sprites are blocky: they colour the edge and the shadows of the cream tee (an orange fringe on a
+ * rust jacket), and they miss strips and patches of the khaki cloth (grey marks down the front and
+ * by the pockets). So the paint corrects the mask. The tee is a warm cream, more saturated than the
+ * greyish khaki cloth in light and in shadow, and is never coloured. Khaki the mask missed is
+ * coloured unless it touches the tee. Belt leather (saturated and dark) keeps its own colour.
+ */
+export function garmentTintWeights(d, md, w, h) {
+  const n = w * h;
+  const raw = new Float32Array(n), leather = new Float32Array(n), light = new Float32Array(n);
+  for (let p = 0; p < n; p++) {
+    const i = p * 4, r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, c = mx - mn;
+    const s = c > 0 ? c / (1 - Math.abs(2 * l - 1)) : 0;
+    let hue = 0;
+    if (c > 0) {
+      hue = (mx === r ? ((g - b) / c) % 6 : mx === g ? (b - r) / c + 2 : (r - g) / c + 4) * 60;
+      if (hue < 0) hue += 360;
+    }
+    // cream cotton (hue 30-50) and any painted skin (hue 10-30) are warm and light; the cloth is
+    // a greyish khaki. Half-transparent pixels count too: the collar piece fades out over the tee.
+    const warm = hue >= 10 && hue <= 50 ? 1 : 0;
+    raw[p] = d[i + 3] < 8 ? 0 : smooth(0.19, 0.25, s) * smooth(0.5, 0.6, l) * warm;
+    leather[p] = smooth(0.24, 0.32, s) * (1 - smooth(0.4, 0.5, l));
+    light[p] = l;
+  }
+  // average each pixel's cream score with its neighbours, so a stray warm speck in the cloth
+  // stays cloth and a stray grey speck in the tee stays tee
+  const cream = new Float32Array(n), nearCream = new Uint8Array(n);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let sum = 0, cnt = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx, yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+          sum += raw[yy * w + xx];
+          cnt++;
+        }
+      }
+      cream[y * w + x] = sum / cnt;
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (cream[y * w + x] < 0.5) continue;
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const xx = x + dx, yy = y + dy;
+          if (xx >= 0 && yy >= 0 && xx < w && yy < h) nearCream[yy * w + xx] = 1;
+        }
+      }
+    }
+  }
+  // distance (in pixels) to paint the supplied mask leaves out: the tee is there, so cream inside
+  // the mask counts as tee only near it; farther out (the back of a shirt) it is sunlit cloth
+  const far = 1e6, dist = new Float32Array(n);
+  for (let p = 0; p < n; p++) dist[p] = d[p * 4 + 3] >= 128 && md[p * 4 + 3] < 128 ? 0 : far;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = y * w + x;
+      if (x > 0) dist[p] = Math.min(dist[p], dist[p - 1] + 1);
+      if (y > 0) dist[p] = Math.min(dist[p], dist[p - w] + 1);
+      if (x > 0 && y > 0) dist[p] = Math.min(dist[p], dist[p - w - 1] + 1.4);
+      if (x < w - 1 && y > 0) dist[p] = Math.min(dist[p], dist[p - w + 1] + 1.4);
+    }
+  }
+  for (let y = h - 1; y >= 0; y--) {
+    for (let x = w - 1; x >= 0; x--) {
+      const p = y * w + x;
+      if (x < w - 1) dist[p] = Math.min(dist[p], dist[p + 1] + 1);
+      if (y < h - 1) dist[p] = Math.min(dist[p], dist[p + w] + 1);
+      if (x < w - 1 && y < h - 1) dist[p] = Math.min(dist[p], dist[p + w + 1] + 1.4);
+      if (x > 0 && y < h - 1) dist[p] = Math.min(dist[p], dist[p + w - 1] + 1.4);
+    }
+  }
+  // cream joined to what the mask leaves out (the tee, the belt) is tee too, however far it runs
+  // under the mask: below her belt the mask covers the tee as if it were jacket
+  const joined = new Uint8Array(n), queue = [];
+  for (let p = 0; p < n; p++) {
+    if (cream[p] >= 0.5 && dist[p] <= 2.5) {
+      joined[p] = 1;
+      queue.push(p);
+    }
+  }
+  while (queue.length) {
+    const p = queue.pop(), x = p % w, y = (p - x) / w;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const xx = x + dx, yy = y + dy;
+      if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+      const q = yy * w + xx;
+      if (!joined[q] && cream[q] >= 0.35) {
+        joined[q] = 1;
+        queue.push(q);
+      }
+    }
+  }
+  const out = new Float32Array(n);
+  for (let p = 0; p < n; p++) {
+    const notCream = 1 - smooth(0.35, 0.65, cream[p]);
+    if (md[p * 4 + 3] >= 128) {
+      const teeNear = joined[p] ? 1 : 1 - smooth(8, 14, dist[p]);
+      out[p] = (1 - (1 - notCream) * teeNear) * (1 - leather[p] * 0.85);
+    } else {
+      out[p] = nearCream[p] || light[p] <= 0.16 ? 0 : notCream * (1 - leather[p]);
+    }
+  }
+  return out;
+}
+const garmentWeightCache = new Map();
+
+/** A painted skin pixel's colour in the player's skin tone (t*), by its value. */
+function skinRamp(r, gr, lum, tr, tg, tb) {
+  const nL = clamp(lum / 188.0, 0.0, 1.45);
+  const dr = tr * 0.54, dg = tg * 0.45, db = tb * 0.44;
+  let sr, sg, sb;
+  if (nL <= 1.0) {
+    const k = Math.pow(nL, 0.88);
+    sr = dr + (tr - dr) * k;
+    sg = dg + (tg - dg) * k;
+    sb = db + (tb - db) * k;
+  } else {
+    const k = clamp((nL - 1.0) / 0.42, 0.0, 1.0);
+    sr = tr + (Math.min(255, tr * 1.14 + 14) - tr) * k;
+    sg = tg + (Math.min(255, tg * 1.14 + 10) - tg) * k;
+    sb = tb + (Math.min(255, tb * 1.14 + 7) - tb) * k;
+  }
+  const subRed = clamp((r - gr) - 36.0, -12.0, 32.0);
+  return [sr + subRed * 0.46, sg - subRed * 0.13, sb];
+}
+
+/** How much a painted pixel is bare skin (a warm, ruddy hue), 0 to 1: the collar pieces show some neck. */
+export function skinness(r, g, b) {
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), c = mx - mn;
+  if (c < 8) return 0;
+  const l = (mx + mn) / 510, s = c / 255 / (1 - Math.abs(2 * l - 1));
+  let hue = (mx === r ? ((g - b) / c) % 6 : mx === g ? (b - r) / c + 2 : (r - g) / c + 4) * 60;
+  if (hue < 0) hue += 360;
+  return smooth(4, 8, hue) * (1 - smooth(27, 31, hue)) * smooth(0.22, 0.32, s) * smooth(0.22, 0.32, l) * (1 - smooth(0.88, 0.94, l));
+}
+
+// Cloth colour. The palette colours were chosen for the 3D figure's toon shading; laid flat over the
+// painted cloth at full strength they came out louder than the muted painted art round them, so
+// the colour keeps CLOTH_CHROMA of its strength and highlights warm toward paper. Each cloth piece
+// was painted a little lighter or darker than the next (the trail thigh much lighter than the
+// shin), which showed as seams at the knees and hips, so every piece's middle value is set to one
+// value per kind (GARMENT_VALUE, TROUSER_VALUE) first.
+export const CLOTH_CHROMA = 0.8;
+const CLOTH_LIGHT = 0.42;
+const CLOTH_KEEP_PAINT = 0.7;
+const GARMENT_VALUE = 122;
+const TROUSER_VALUE = 108;
+
+// Where an open jacket or overshirt shows the trousers between its fronts, below the belt, in the
+// torso sprite's own pixels (x0, y0, x1, y1). The supplied masks colour it as the jacket; it takes
+// the trousers' colour instead.
+const TROUSER_GAPS = {
+  "torso_male_field-jacket_SE": [29, 193, 66, 226],
+  "torso_female_field-jacket_SE": [26, 182, 64, 215],
+  "torso_male_overshirt_SE": [21, 187, 60, 216],
+  "torso_female_overshirt_SE": [21, 161, 57, 205],
+};
+
+/** The softened colour, the scale to the kind's middle value and the paint's mean colour cast. */
+export function clothTone(d, weights, value, colorHex) {
+  const hist = new Uint32Array(256);
+  let cr = 0, cg = 0, cb = 0, n = 0;
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    if (d[i + 3] < 200 || (weights && weights[p] < 0.5)) continue;
+    const l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    if (l < 60) continue; // ink
+    hist[Math.round(l)]++;
+    cr += d[i] - l;
+    cg += d[i + 1] - l;
+    cb += d[i + 2] - l;
+    n++;
+  }
+  let med = value;
+  if (n) {
+    for (let k = 0, acc = 0; k < 256; k++) {
+      acc += hist[k];
+      if (acc * 2 >= n) {
+        med = k;
+        break;
+      }
+    }
+  }
+  const [tr, tg, tb] = hexToRgb(colorHex);
+  const tl = 0.299 * tr + 0.587 * tg + 0.114 * tb;
+  return {
+    col: [tl + (tr - tl) * CLOTH_CHROMA, tl + (tg - tl) * CLOTH_CHROMA, tl + (tb - tl) * CLOTH_CHROMA],
+    lumScale: med > 0 ? value / med : 1,
+    ch: n ? [cr / n, cg / n, cb / n] : [0, 0, 0],
+  };
+}
+
 /**
  * Retrieve (or bake once into an offscreen `<canvas>`) a luminance-preserving tinted sprite
  * from `COLONIST_2D_MANIFEST`, preserving painted linework, folds, sclera whites, cream shirts & belts,
@@ -121,6 +324,7 @@ export function getTintedSprite2D(
   irisHex = null,
   darken = 1.0,
   lightMode = "daylight",
+  extra = null,
 ) {
   if (!assetsLoaded) return null;
   const info = COLONIST_2D_MANIFEST[bank]?.[key];
@@ -129,7 +333,9 @@ export function getTintedSprite2D(
 
   const qDark = Math.round(darken * 50) / 50;
   const grade = LIGHTING_GRADES[lightMode] ? lightMode : "daylight";
-  const ck = `${bank}:${key}:${tintMode || ""}:${colorHex || ""}:${maskKey || ""}:${irisHex || ""}:${qDark}:${grade}`;
+  const trousersHex = extra?.trousers || null, skinHex = tintMode === "garment" ? extra?.skin || null : null;
+  const gap = tintMode === "garment" && trousersHex ? TROUSER_GAPS[key] || null : null;
+  const ck = `${bank}:${key}:${tintMode || ""}:${colorHex || ""}:${maskKey || ""}:${irisHex || ""}:${qDark}:${grade}:${gap ? trousersHex : ""}:${skinHex || ""}`;
   const hit = spriteCache.get(ck);
   if (hit) return hit;
 
@@ -146,14 +352,20 @@ export function getTintedSprite2D(
     const imgData = g.getImageData(0, 0, sw, sh);
     const d = imgData.data;
 
-    let maskData = null;
+    // where a masked garment takes the colour, corrected from the paint (garmentTintWeights)
+    let maskWeights = null;
     if (maskKey && COLONIST_2D_MANIFEST[bank]?.[maskKey]) {
-      const [mx, my, mw, mh] = COLONIST_2D_MANIFEST[bank][maskKey].r;
-      const mc = makeCanvas(mw, mh);
-      const mg = mc.getContext("2d", { willReadFrequently: true });
-      if (mg) {
-        mg.drawImage(atlas, mx, my, mw, mh, 0, 0, mw, mh);
-        maskData = mg.getImageData(0, 0, mw, mh).data;
+      const wk = `${bank}:${key}:${maskKey}`;
+      maskWeights = garmentWeightCache.get(wk) || null;
+      if (!maskWeights) {
+        const [mx, my, mw, mh] = COLONIST_2D_MANIFEST[bank][maskKey].r;
+        const mc = makeCanvas(sw, sh);
+        const mg = mc.getContext("2d", { willReadFrequently: true });
+        if (mg) {
+          mg.drawImage(atlas, mx, my, Math.min(mw, sw), Math.min(mh, sh), 0, 0, Math.min(mw, sw), Math.min(mh, sh));
+          maskWeights = garmentTintWeights(d, mg.getImageData(0, 0, sw, sh).data, sw, sh);
+          garmentWeightCache.set(wk, maskWeights);
+        }
       }
     }
 
@@ -165,6 +377,15 @@ export function getTintedSprite2D(
     const exR = hasIris ? info.p[0] + info.eyeR[0] : -999;
     const eyR = hasIris ? info.p[1] + info.eyeR[1] : -999;
 
+    const cloth = (tintMode === "garment" || tintMode === "trousers") && colorHex
+      ? clothTone(d, maskWeights, tintMode === "trousers" ? TROUSER_VALUE : GARMENT_VALUE, colorHex)
+      : null;
+    // the trousers between the fronts keep the paint's own shading (they are in the jacket's shadow)
+    const gapCloth = cloth && gap
+      ? { ...cloth, col: clothTone(d, null, TROUSER_VALUE, trousersHex).col }
+      : null;
+
+    const skinRGB = cloth && skinHex ? hexToRgb(skinHex) : null;
     const mulR = qDark * lgR;
     const mulG = qDark * lgG;
     const mulB = qDark * lgB;
@@ -206,26 +427,7 @@ export function getTintedSprite2D(
         const inkKeep = clamp((68.0 - lum) / 36.0, 0.0, 1.0);
         const keep = Math.max(scleraKeep, inkKeep);
 
-        const nL = clamp(lum / 188.0, 0.0, 1.45);
-        const dr = tr * 0.54, dg = tg * 0.45, db = tb * 0.44;
-        const hr0 = Math.min(255, tr * 1.14 + 14);
-        const hg0 = Math.min(255, tg * 1.14 + 10);
-        const hb0 = Math.min(255, tb * 1.14 + 7);
-        let sr, sg, sb;
-        if (nL <= 1.0) {
-          const k = Math.pow(nL, 0.88);
-          sr = dr + (tr - dr) * k;
-          sg = dg + (tg - dg) * k;
-          sb = db + (tb - db) * k;
-        } else {
-          const k = clamp((nL - 1.0) / 0.42, 0.0, 1.0);
-          sr = tr + (hr0 - tr) * k;
-          sg = tg + (hg0 - tg) * k;
-          sb = tb + (hb0 - tb) * k;
-        }
-        const subRed = clamp((r - gr) - 36.0, -12.0, 32.0);
-        sr += subRed * 0.46;
-        sg -= subRed * 0.13;
+        const [sr, sg, sb] = skinRamp(r, gr, lum, tr, tg, tb);
 
         or = sr * (1 - keep) + r * keep;
         og = sg * (1 - keep) + gr * keep;
@@ -243,31 +445,37 @@ export function getTintedSprite2D(
             ob = irB * iNL;
           }
         }
-      } else if ((tintMode === "garment" || tintMode === "trousers") && colorHex) {
-        const nL = clamp(lum / 138.0, 0.0, 1.85);
-        const dr = tr * 0.44, dg = tg * 0.45, db = tb * 0.50;
-        const hr0 = Math.min(255, tr * 1.22 + 12);
-        const hg0 = Math.min(255, tg * 1.22 + 12);
-        const hb0 = Math.min(255, tb * 1.22 + 12);
+      } else if (cloth) {
+        // the paint's value, evened out between pieces, picks a point on the colour's ramp:
+        // shadow, the colour, then a warm paper light (not a brighter, louder colour)
+        const L = lum * cloth.lumScale;
+        const nL = clamp(L / 138.0, 0.0, 1.85);
+        const px = pIdx % sw, py = (pIdx - px) / sw;
+        const inGap = gapCloth && px >= gap[0] && px <= gap[2] && py >= gap[1] && py <= gap[3];
+        const [cR, cG, cB] = inGap ? gapCloth.col : cloth.col;
         let cr, cg, cb;
         if (nL <= 1.0) {
           const k = Math.pow(nL, 0.92);
-          cr = dr + (tr - dr) * k;
-          cg = dg + (tg - dg) * k;
-          cb = db + (tb - db) * k;
+          cr = cR * 0.44 + (cR * 0.56) * k;
+          cg = cG * 0.45 + (cG * 0.55) * k;
+          cb = cB * 0.50 + (cB * 0.50) * k;
         } else {
-          const k = clamp((nL - 1.0) / 0.75, 0.0, 1.0);
-          cr = tr + (hr0 - tr) * k;
-          cg = tg + (hg0 - tg) * k;
-          cb = tb + (hb0 - tb) * k;
+          const k = clamp((nL - 1.0) / 0.75, 0.0, 1.0) * CLOTH_LIGHT;
+          cr = cR + (255 - cR) * k;
+          cg = cG + (244 - cG) * k;
+          cb = cB + (222 - cB) * k;
         }
+        // the paint's own colour differences (patches, darns, worn spots) carry over
+        cr += (r - lum - cloth.ch[0]) * CLOTH_KEEP_PAINT;
+        cg += (gr - lum - cloth.ch[1]) * CLOTH_KEEP_PAINT;
+        cb += (b - lum - cloth.ch[2]) * CLOTH_KEEP_PAINT;
         const inkKeep = clamp((56.0 - lum) / 30.0, 0.0, 1.0);
         const trOut = cr * (1 - inkKeep) + r * inkKeep;
         const tgOut = cg * (1 - inkKeep) + gr * inkKeep;
         const tbOut = cb * (1 - inkKeep) + b * inkKeep;
 
-        if (maskData) {
-          const mw = maskData[i + 3] / 255.0;
+        if (maskWeights) {
+          const mw = maskWeights[pIdx];
           or = r * (1 - mw) + trOut * mw;
           og = gr * (1 - mw) + tgOut * mw;
           ob = b * (1 - mw) + tbOut * mw;
@@ -275,6 +483,15 @@ export function getTintedSprite2D(
           or = trOut;
           og = tgOut;
           ob = tbOut;
+        }
+        if (skinRGB) {
+          const sk = skinness(r, gr, b);
+          if (sk > 0) {
+            const [sr, sg, sb] = skinRamp(r, gr, lum, skinRGB[0], skinRGB[1], skinRGB[2]);
+            or += (sr - or) * sk;
+            og += (sg - og) * sk;
+            ob += (sb - ob) * sk;
+          }
         }
       }
 
@@ -639,11 +856,259 @@ function transformSocket(sock, waistX, waistY, sx, sy, rotRad, flipX) {
   };
 }
 
-const MAKEUP_HEX = {
-  eyeshadow: { rose: "rgba(176,104,112,0.34)", copper: "rgba(178,108,74,0.36)", plum: "rgba(122,82,118,0.36)", smoky: "rgba(74,64,68,0.38)" },
-  blush:     { rose: "rgba(198,105,108,0.22)", peach: "rgba(212,126,96,0.22)", berry: "rgba(166,82,104,0.24)" },
-  lipstick:  { rose: "rgba(174,88,96,0.48)", coral: "rgba(196,98,82,0.48)", berry: "rgba(138,58,82,0.54)", red: "rgba(172,48,52,0.56)" },
+
+// ---------------------------------------------------------------------------------------------
+// Her makeup (the Me page's four choices: eyeshadow, eyeliner, blush, lipstick, each on its own).
+// It is painted into the face sprite before the expression warp, so it moves with the eyes and the
+// mouth. The places come from the painting itself: each eye's upper lash line (the darkest paint
+// near the eye's manifest point), and the lips (painted a pinker hue than the skin round them).
+// ---------------------------------------------------------------------------------------------
+
+const LINER_RGB = [34, 20, 20];
+const madeUpHeadCache = new Map();
+
+/** Find an eye's upper lash line in the untinted paint, near the eye's point (ax, ay). */
+export function findLashLine(raw, w, h, ax, ay) {
+  const x0 = Math.max(0, Math.round(ax - 15)), x1 = Math.min(w - 1, Math.round(ax + 15));
+  const y0 = Math.max(0, Math.round(ay - 6)), y1 = Math.min(h - 1, Math.round(ay + 6));
+  const top = new Map();
+  for (let x = x0; x <= x1; x++) {
+    for (let y = y0; y <= y1; y++) {
+      const i = (y * w + x) * 4;
+      if (raw[i + 3] < 200) continue;
+      const l = 0.299 * raw[i] + 0.587 * raw[i + 1] + 0.114 * raw[i + 2];
+      if (l < 45) {
+        top.set(x, y);
+        break;
+      }
+    }
+  }
+  if (top.size < 4) return null;
+  // keep the longest run of neighbouring columns: the lash line, not a stray dark speck
+  const xs = [...top.keys()].sort((a, b) => a - b);
+  let best = [xs[0], xs[0]], run = [xs[0], xs[0]];
+  for (let k = 1; k < xs.length; k++) {
+    if (xs[k] - run[1] <= 2 && Math.abs(top.get(xs[k]) - top.get(run[1])) <= 3) run[1] = xs[k];
+    else run = [xs[k], xs[k]];
+    if (run[1] - run[0] > best[1] - best[0]) best = [...run];
+  }
+  const [minX, maxX] = best;
+  if (maxX - minX < 5) return null;
+  const line = [];
+  for (let x = minX; x <= maxX; x++) {
+    if (top.has(x)) line.push([x, top.get(x)]);
+  }
+  return { minX, maxX, width: maxX - minX, line, cy: line.reduce((a, q) => a + q[1], 0) / line.length + 3 };
+}
+
+/** How much each pixel is lip, 0 to 1, from the untinted paint round the mouth point (mx, my). */
+export function lipWeights(raw, w, h, mx, my) {
+  const out = new Float32Array(w * h);
+  const cx = mx - 1.5, cy = my + 1, rx = 19, ry = 10;
+  const x0 = Math.max(1, Math.floor(cx - rx)), x1 = Math.min(w - 2, Math.ceil(cx + rx));
+  const y0 = Math.max(1, Math.floor(cy - ry)), y1 = Math.min(h - 2, Math.ceil(cy + ry));
+  const hueAt = (p) => {
+    const i = p * 4, r = raw[i], g = raw[i + 1], b = raw[i + 2];
+    const mxc = Math.max(r, g, b), mnc = Math.min(r, g, b), c = mxc - mnc;
+    if (c < 6 || raw[i + 3] < 200) return 40;
+    let hue = (mxc === r ? ((g - b) / c) % 6 : mxc === g ? (b - r) / c + 2 : (r - g) / c + 4) * 60;
+    return hue < 0 ? hue + 360 : hue;
+  };
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const e = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2;
+      if (e >= 1) continue;
+      let sum = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) sum += smooth(21.5, 18, hueAt((y + dy) * w + x + dx));
+      }
+      out[y * w + x] = (sum / 9) * (1 - smooth(0.7, 1, e));
+    }
+  }
+  return out;
+}
+
+const mixPx = (d, i, r, g, b, a) => {
+  d[i] = clamp(Math.round(d[i] + (r - d[i]) * a), 0, 255);
+  d[i + 1] = clamp(Math.round(d[i + 1] + (g - d[i + 1]) * a), 0, 255);
+  d[i + 2] = clamp(Math.round(d[i + 2] + (b - d[i + 2]) * a), 0, 255);
 };
+
+/**
+ * Paint `makeup` ({ shadow, liner, blush, lip } as faceOption gives it) into `dst`, a tinted face
+ * sprite's RGBA, using `raw`, the same sprite's untinted paint, to find the eyes and lips. `pts`
+ * holds the eye and mouth points in the sprite's pixels; `mul` is the light the sprite was tinted
+ * in. Returns what it found (for checks), or null.
+ */
+export function paintMakeup2D(dst, raw, w, h, pts, makeup, mul = [1, 1, 1]) {
+  if (!makeup || !pts) return null;
+  const eyes = [pts.eyeL, pts.eyeR].map((e, k) => {
+    const lash = e ? findLashLine(raw, w, h, e[0], e[1]) : null;
+    return lash ? { ...lash, outerLeft: k === 0 } : null;
+  });
+  const opaque = (p) => dst[p * 4 + 3] > 8;
+
+  for (const eye of eyes) {
+    if (!eye) continue;
+    const { minX, maxX, width, line } = eye;
+    const topAt = (x) => {
+      if (x <= line[0][0]) return line[0][1];
+      if (x >= line[line.length - 1][0]) return line[line.length - 1][1];
+      let k = 0;
+      while (line[k + 1][0] < x) k++;
+      const [xa, ya] = line[k], [xb, yb] = line[k + 1];
+      return ya + (yb - ya) * ((x - xa) / Math.max(1, xb - xa));
+    };
+    const outerU = (x) => clamp(eye.outerLeft ? (maxX - x) / width : (x - minX) / width, 0, 1);
+
+    // eyeshadow: on the lid, from the lash line up toward the brow, deepest at the lashes
+    if (makeup.shadow) {
+      const [sr, sg, sb] = hexToRgb(makeup.shadow);
+      const H = 2 + width * 0.3;
+      for (let x = minX - 3; x <= maxX + 3; x++) {
+        if (x < 0 || x >= w) continue;
+        const edge = 1 - smooth(0, 3.5, Math.max(minX - x, x - maxX, 0));
+        const top = topAt(x);
+        for (let y = Math.floor(top - H); y <= Math.ceil(top); y++) {
+          if (y < 0 || y >= h || !opaque(y * w + x)) continue;
+          const up = (top - y) / H;
+          if (up < -0.2 || up > 1) continue;
+          const a = 0.7 * edge * Math.pow(clamp(1 - up, 0, 1), 0.9) * (0.75 + 0.25 * outerU(x));
+          const i = (y * w + x) * 4;
+          mixPx(dst, i, dst[i] * sr / 190, dst[i + 1] * sg / 190, dst[i + 2] * sb / 190, a);
+        }
+      }
+    }
+
+    // eyeliner: along the upper lash line, thicker toward the outer corner; winged adds a flick
+    if (makeup.liner) {
+      const bold = makeup.liner >= 2;
+      const half = (u) => (bold ? 0.85 + 0.75 * u : 0.55 + 0.35 * u);
+      const segs = [];
+      for (let k = 0; k + 1 < line.length; k++) segs.push([line[k][0], line[k][1] - 0.2, line[k + 1][0], line[k + 1][1] - 0.2]);
+      const outer = eye.outerLeft ? line[0] : line[line.length - 1];
+      const dir = eye.outerLeft ? -1 : 1;
+      const wingLen = makeup.liner === 3 ? Math.max(3, width * 0.32) : Math.max(1.2, width * 0.08);
+      const wing = [outer[0], outer[1] - 0.2, outer[0] + dir * wingLen, outer[1] - 0.2 - wingLen * (makeup.liner === 3 ? 0.55 : 0.15)];
+      const x0 = Math.floor(Math.min(minX, wing[2]) - 3), x1 = Math.ceil(Math.max(maxX, wing[2]) + 3);
+      let yTop = Infinity, yBot = -Infinity;
+      for (const [, y] of line) {
+        yTop = Math.min(yTop, y);
+        yBot = Math.max(yBot, y);
+      }
+      yTop = Math.floor(Math.min(yTop, wing[3]) - 3);
+      yBot = Math.ceil(yBot + 2);
+      const [lr, lg, lb] = LINER_RGB;
+      for (let y = Math.max(0, yTop); y <= Math.min(h - 1, yBot); y++) {
+        for (let x = Math.max(0, x0); x <= Math.min(w - 1, x1); x++) {
+          if (!opaque(y * w + x)) continue;
+          let cov = 0;
+          for (const [ax, ay, bx, by] of segs) {
+            const vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy || 1;
+            const t = clamp(((x - ax) * vx + (y - ay) * vy) / L2, 0, 1);
+            const px = ax + vx * t, py = ay + vy * t;
+            // the line sits on the lashes and grows upward, never down over the eye
+            const dy = y - py, dist = Math.hypot(x - px, dy < 0 ? dy : dy * 2.2);
+            cov = Math.max(cov, clamp(half(outerU(px)) + 0.5 - dist, 0, 1));
+          }
+          {
+            const [ax, ay, bx, by] = wing;
+            const vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy || 1;
+            const t = clamp(((x - ax) * vx + (y - ay) * vy) / L2, 0, 1);
+            const dist = Math.hypot(x - (ax + vx * t), y - (ay + vy * t));
+            cov = Math.max(cov, clamp(half(1) * (1 - t * 0.85) + 0.5 - dist, 0, 1));
+          }
+          if (cov > 0) {
+            const i = (y * w + x) * 4;
+            mixPx(dst, i, lr * mul[0], lg * mul[1], lb * mul[2], cov * 0.9);
+          }
+        }
+      }
+    }
+  }
+
+  // blush: a soft flush on each cheek, below the eye and toward its outer side
+  const [nearEye, farEye] = eyes[1] && eyes[0] && eyes[1].width < eyes[0].width ? [eyes[0], eyes[1]] : [eyes[1], eyes[0]];
+  if (makeup.blush && pts.mouth) {
+    const [br, bg, bb] = hexToRgb(makeup.blush);
+    for (const [eye, strength] of [[nearEye, 0.34], [farEye, 0.28]]) {
+      if (!eye) continue;
+      const ecx = (eye.minX + eye.maxX) / 2;
+      const cx = ecx + (eye.outerLeft ? -1 : 1) * eye.width * 0.18;
+      const cy = eye.cy + (pts.mouth[1] - eye.cy) * 0.4;
+      const rx = Math.max(5, eye.width * 0.55), ry = Math.max(4.5, eye.width * 0.36);
+      for (let y = Math.floor(cy - ry * 1.6); y <= Math.ceil(cy + ry * 1.6); y++) {
+        for (let x = Math.floor(cx - rx * 1.6); x <= Math.ceil(cx + rx * 1.6); x++) {
+          if (x < 0 || y < 0 || x >= w || y >= h || !opaque(y * w + x)) continue;
+          const e = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2;
+          const a = strength * Math.exp(-e * 1.6);
+          if (a < 0.01) continue;
+          const i = (y * w + x) * 4;
+          mixPx(dst, i, dst[i] * br / 200, dst[i + 1] * bg / 200, dst[i + 2] * bb / 200, a);
+        }
+      }
+    }
+  }
+
+  // lipstick: the lips take the colour, keeping the paint's shading and the dark line between them
+  let lips = null;
+  if (makeup.lip && pts.mouth) {
+    lips = lipWeights(raw, w, h, pts.mouth[0], pts.mouth[1]);
+    const lums = [];
+    for (let p = 0; p < w * h; p++) {
+      if (lips[p] > 0.6) lums.push(0.299 * raw[p * 4] + 0.587 * raw[p * 4 + 1] + 0.114 * raw[p * 4 + 2]);
+    }
+    lums.sort((a, b) => a - b);
+    const mid = lums.length ? lums[lums.length >> 1] : 140;
+    const [pr, pg, pb] = hexToRgb(makeup.lip);
+    const lipL = Math.max(1, 0.299 * pr + 0.587 * pg + 0.114 * pb);
+    for (let p = 0; p < w * h; p++) {
+      const wgt = lips[p];
+      if (wgt < 0.02 || !opaque(p)) continue;
+      const i = p * 4;
+      const l = 0.299 * raw[i] + 0.587 * raw[i + 1] + 0.114 * raw[i + 2];
+      // the colour keeps the paint's shading. A colour darker than her lips covers them; a lighter
+      // one lifts them only a fifth of the way, so a rose over darker skin is a deep rose, not a pastel.
+      const dl = 0.299 * dst[i] + 0.587 * dst[i + 1] + 0.114 * dst[i + 2];
+      const want = lipL * clamp(l / mid, 0.35, 1.4);
+      const k = (want <= dl ? want : dl + (want - dl) * 0.2) / lipL;
+      const cr = pr * k, cg = pg * k, cb = pb * k, cl = 0.299 * cr + 0.587 * cg + 0.114 * cb;
+      mixPx(dst, i, (cl + (cr - cl) * 1.15) * mul[0], (cl + (cg - cl) * 1.15) * mul[1], (cl + (cb - cl) * 1.15) * mul[2],
+        wgt * 0.82 * smooth(25, 55, l));
+    }
+  }
+  return { eyes, lips };
+}
+
+/** The tinted face with her makeup painted in (cached), or the face itself for a plain face. */
+function getMadeUpHead2D(baseSprite, headKey, makeup, cacheTag, mul) {
+  if (!makeup || !baseSprite?.info?.eyeL) return baseSprite;
+  const ck = `${cacheTag}:${makeup.shadow}:${makeup.liner}:${makeup.blush}:${makeup.lip}`;
+  const hit = madeUpHeadCache.get(ck);
+  if (hit) return hit;
+  const atlas = atlasImages.heads;
+  const src = baseSprite.canvas;
+  const w = src.width, h = src.height;
+  const [sx, sy] = baseSprite.info.r;
+  const rc = makeCanvas(w, h);
+  const rg = rc.getContext("2d", { willReadFrequently: true });
+  const sg = src.getContext("2d", { willReadFrequently: true });
+  if (!atlas || !rg || !sg || typeof sg.getImageData !== "function") return baseSprite;
+  rg.drawImage(atlas, sx, sy, w, h, 0, 0, w, h);
+  const raw = rg.getImageData(0, 0, w, h).data;
+  const img = sg.getImageData(0, 0, w, h);
+  const info = baseSprite.info;
+  const at = (o) => (o ? [info.p[0] + o[0], info.p[1] + o[1]] : null);
+  paintMakeup2D(img.data, raw, w, h, { eyeL: at(info.eyeL), eyeR: at(info.eyeR), mouth: at(info.mouth) }, makeup, mul);
+  const out = makeCanvas(w, h);
+  const og = out.getContext("2d");
+  if (!og) return baseSprite;
+  og.putImageData(img, 0, 0);
+  const sprite = { ...baseSprite, canvas: out };
+  madeUpHeadCache.set(ck, sprite);
+  if (madeUpHeadCache.size > 48) madeUpHeadCache.delete(madeUpHeadCache.keys().next().value);
+  return sprite;
+}
 
 function drawFacialDetailsOverlay(ctx, headInfo, look, pose, rig, life, headAnchor, headS, headRot, flipH, skinHex, hairHex, lightMode) {
   if (!headInfo?.eyeL || !headInfo?.eyeR || !headInfo?.mouth) return;
@@ -670,45 +1135,6 @@ function drawFacialDetailsOverlay(ctx, headInfo, look, pose, rig, life, headAnch
   const [eLx, eLy] = headInfo.eyeL;
   const [eRx, eRy] = headInfo.eyeR;
   const [mx, my] = headInfo.mouth;
-
-  // 1. Female 4-part Makeup (+ Legacy Makeup)
-  if (rig.female) {
-    const esh = faceOption(look, "eyeshadow");
-    const eln = faceOption(look, "eyeliner");
-    const bls = faceOption(look, "blush");
-    const lip = faceOption(look, "lipstick");
-
-    if (esh !== "none" && MAKEUP_HEX.eyeshadow[esh]) {
-      ctx.fillStyle = MAKEUP_HEX.eyeshadow[esh];
-      ctx.beginPath();
-      ctx.ellipse(eLx, eLy - 3.6, 6.5, 3.2, -0.05, Math.PI, 0);
-      ctx.ellipse(eRx, eRy - 3.8, 8.2, 3.6, 0.04, Math.PI, 0);
-      ctx.fill();
-    }
-    if (bls !== "none" && MAKEUP_HEX.blush[bls]) {
-      ctx.fillStyle = MAKEUP_HEX.blush[bls];
-      ctx.beginPath();
-      ctx.ellipse(eLx - 3.5, eLy + 15.5, 7.5, 5.2, 0.1, 0, Math.PI * 2);
-      ctx.ellipse(eRx + 7.5, eRy + 16.0, 10.5, 6.4, -0.15, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    if (lip !== "none" && MAKEUP_HEX.lipstick[lip] && !["bright", "surprise", "talking"].includes(expr)) {
-      ctx.fillStyle = MAKEUP_HEX.lipstick[lip];
-      ctx.beginPath();
-      ctx.ellipse(mx + 1.5, my + 1.2, 10.5, 3.8, 0.02, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    if (eln !== "none") {
-      ctx.strokeStyle = "rgba(42, 26, 22, 0.78)";
-      ctx.lineWidth = eln === "bold" ? 2.0 : 1.35;
-      ctx.lineCap = "round";
-      const wing = eln === "winged" ? 4.2 : 1.2;
-      ctx.beginPath();
-      ctx.moveTo(eRx - 7.5, eRy - 1.5);
-      ctx.quadraticCurveTo(eRx, eRy - 5.0, eRx + 8.5 + wing, eRy - 1.5 - (eln === "winged" ? 2.4 : 0));
-      ctx.stroke();
-    }
-  }
 
   // 2. Freckles
   if (freckles !== "none") {
@@ -895,7 +1321,7 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
 
   const tDir = isBackT ? "NW" : "SE";
   const tKey = `torso_${gender}_${topKind}_${tDir}`;
-  const torsoSprite = getTintedSprite2D("body", tKey, "garment", jacketCol, `${tKey}_mask`, null, envBright, lightMode);
+  const torsoSprite = getTintedSprite2D("body", tKey, "garment", jacketCol, `${tKey}_mask`, null, envBright, lightMode, { trousers: pantsCol });
   if (!torsoSprite) return null;
 
   const tSx = TORSO_S * torsoWidthMul;
@@ -948,7 +1374,10 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
 
     if (isRolled) {
       const fore = getTintedSprite2D("body", "arm_bare_fore", "skin", skin, null, null, dk, lightMode);
-      const upper = getTintedSprite2D("body", "arm_rolled_upper", null, null, null, null, dk, lightMode);
+      // the vest's sleeves are the cream shirt's; the overshirt's rolled sleeves are its own cloth
+      const upper = topKind === "overshirt"
+        ? getTintedSprite2D("body", "arm_rolled_upper", "garment", jacketCol, null, null, dk, lightMode)
+        : getTintedSprite2D("body", "arm_rolled_upper", null, null, null, null, dk, lightMode);
       drawBone(ctx, fore, arm.elbow, arm.wrist, ARM_S * 0.92, flipT, bScale);
       drawBone(ctx, upper, arm.shoulder, arm.elbow, ARM_S * 1.02, flipT, armWidthMul);
     } else {
@@ -1111,8 +1540,14 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
 
     const headKey = `head_${gender}_${preset}_SE`;
     const baseHeadSE = getTintedSprite2D("heads", headKey, "skin", skin, null, iris, envBright, lightMode);
-    const headSE = baseHeadSE
-      ? getWarpedFaceSprite2D(baseHeadSE, baseHeadSE.info, `${headKey}:${skin}:${iris}`, expr, talkStep, true, lightMode)
+    const makeup = rig.female ? faceOption(look) : null;
+    const makeupTag = makeup ? `${makeup.shadow}:${makeup.liner}:${makeup.blush}:${makeup.lip}` : "";
+    const grade = LIGHTING_GRADES[lightMode] || LIGHTING_GRADES.daylight;
+    const qDark = Math.round(envBright * 50) / 50;
+    const madeUp = getMadeUpHead2D(baseHeadSE, headKey, makeup, `${headKey}:${skin}:${iris}:${qDark}:${lightMode}`,
+      [grade[0] * qDark, grade[1] * qDark, grade[2] * qDark]);
+    const headSE = madeUp
+      ? getWarpedFaceSprite2D(madeUp, madeUp.info, `${headKey}:${skin}:${iris}:${makeupTag}`, expr, talkStep, true, lightMode)
       : null;
     drawPart(ctx, headSE, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot, flipH);
 
@@ -1123,7 +1558,7 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
     // 3. Layer 14 Clothing Overlay: Front Shirt Neckline, Henley/Blouse Placket & Folded Collar Lapels
     //    cleanly occluding the base & sides of the neck (with collar-cast AO shadow) so the neck emerges OUT OF the clothes!
     const cKey = `collar_${gender}_${topKind}_SE`;
-    const collarSprite = getTintedSprite2D("body", cKey, "garment", jacketCol, `${cKey}_mask`, null, envBright, lightMode);
+    const collarSprite = getTintedSprite2D("body", cKey, "garment", jacketCol, `${cKey}_mask`, null, envBright, lightMode, { skin });
     if (collarSprite) {
       drawPart(ctx, collarSprite, waistX, waistY, tSx, tSy, torsoRot, flipT);
     }
