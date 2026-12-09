@@ -1,0 +1,1237 @@
+// Asset-Based Layered 2D Illustrated Character Compositor for Starstead (Alpha 56).
+// Assembles, customizes, animates, and renders high-resolution hand-illustrated raster character
+// assets (`heads-atlas.png`, `hair-atlas.png`, `body-atlas.png`) across 4 isometric directions
+// (`SE`, `SW`, `NW`, `NE`), 14 animations, 14 hairstyles, 4 facial structure presets, non-mirrored
+// scars, centered low-cheek facial hair, local anatomical face-mesh expression warping, selective
+// mask garment tinting, front collar/lapel neck occlusion, trouser-cuff & tucked-riding-boot
+// layering, responsive body sliders (Height, Build, Shoulders, Hips), and time-of-day lighting.
+
+import { COLONIST_2D_MANIFEST } from "./colonist_manifest_2d.js";
+import { faceOption } from "./face_options.js";
+
+const HEAD_S = 0.128;   // ~17.28u cranium-to-chin -> 7.18-head adult proportions in 124u height
+const TORSO_S = 0.212;  // 144px waist-to-collar -> 30.5u torso span
+const PELVIS_S = 0.164;
+const LIMB_S = 0.196;
+const ARM_S = 0.192;    // Full opaque sleeve volume filling vest & jacket armholes cleanly
+const BOOT_S = 0.132;
+
+// Explicit direction-dependent 21-layer schema (separating layer ordering rules from appearance data).
+export const LAYER_ORDER_2D = {
+  front: [
+    "rearHair", "rearClothing", "farLimbs", "legs", "feetFootwear",
+    "neck", "baseTorso", "head", "ears", "facialShading", "facialFeatures",
+    "makeupAndSkinDetails", "clothingOverlays", "facialHair", "eyeglasses",
+    "frontHair", "hats", "accessories", "heldToolsAndObjects", "nearLimbs",
+    "foregroundHairAndClothing",
+  ],
+  back: [
+    "farLimbs", "legs", "feetFootwear", "neck", "head", "ears",
+    "baseTorso", "rearClothing", "clothingOverlays", "rearHair", "frontHair",
+    "hats", "accessories", "heldToolsAndObjects", "nearLimbs", "foregroundHairAndClothing",
+  ],
+};
+
+const LIGHTING_GRADES = {
+  daylight: [1.00, 1.00, 1.00],
+  golden:   [1.07, 0.95, 0.83],
+  twilight: [0.79, 0.86, 1.04],
+  lantern:  [1.05, 0.91, 0.76],
+};
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+const atlasImages = { heads: null, hair: null, body: null };
+let loadStarted = false;
+let assetsLoaded = false;
+const readyListeners = new Set();
+const spriteCache = new Map();
+const warpedHeadCache = new Map();
+const MAX_CACHE = 420;
+const MAX_WARP_CACHE = 160;
+
+export function colonistAssetsReady() {
+  return assetsLoaded;
+}
+
+export function onColonistAssetsReady(cb) {
+  if (typeof cb !== "function") return () => {};
+  if (assetsLoaded) {
+    cb();
+    return () => {};
+  }
+  readyListeners.add(cb);
+  loadColonistAssets2D();
+  return () => readyListeners.delete(cb);
+}
+
+export function loadColonistAssets2D() {
+  if (assetsLoaded || loadStarted) return;
+  if (typeof Image === "undefined" || typeof document === "undefined") return;
+  loadStarted = true;
+
+  const banks = Object.entries(COLONIST_2D_MANIFEST.atlases);
+  let remaining = banks.length;
+
+  for (const [bank, url] of banks) {
+    const img = new Image();
+    img.decoding = "async";
+    img.onload = () => {
+      atlasImages[bank] = img;
+      remaining -= 1;
+      if (remaining === 0) {
+        assetsLoaded = true;
+        for (const fn of [...readyListeners]) {
+          try { fn(); } catch (_) {}
+        }
+        readyListeners.clear();
+      }
+    };
+    img.onerror = () => {
+      loadStarted = false;
+    };
+    img.src = url;
+  }
+}
+
+function hexToRgb(hex) {
+  const h = String(hex || "#888888").replace("#", "");
+  const n = parseInt(h.length === 3 ? h.split("").map((c) => c + c).join("") : h, 16) || 0;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function makeCanvas(w, h) {
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, w);
+  c.height = Math.max(1, h);
+  return c;
+}
+
+/**
+ * Retrieve (or bake once into an offscreen `<canvas>`) a luminance-preserving tinted sprite
+ * from `COLONIST_2D_MANIFEST`, preserving painted linework, folds, sclera whites, cream shirts & belts,
+ * plus per-pixel environmental time-of-day lighting harmony (`daylight`, `golden`, `twilight`, `lantern`).
+ */
+export function getTintedSprite2D(
+  bank,
+  key,
+  tintMode = null,
+  colorHex = null,
+  maskKey = null,
+  irisHex = null,
+  darken = 1.0,
+  lightMode = "daylight",
+) {
+  if (!assetsLoaded) return null;
+  const info = COLONIST_2D_MANIFEST[bank]?.[key];
+  const atlas = atlasImages[bank];
+  if (!info || !atlas) return null;
+
+  const qDark = Math.round(darken * 50) / 50;
+  const grade = LIGHTING_GRADES[lightMode] ? lightMode : "daylight";
+  const ck = `${bank}:${key}:${tintMode || ""}:${colorHex || ""}:${maskKey || ""}:${irisHex || ""}:${qDark}:${grade}`;
+  const hit = spriteCache.get(ck);
+  if (hit) return hit;
+
+  const [sx, sy, sw, sh] = info.r;
+  const c = makeCanvas(sw, sh);
+  const g = c.getContext("2d", { willReadFrequently: true });
+  if (!g) return null;
+  g.drawImage(atlas, sx, sy, sw, sh, 0, 0, sw, sh);
+
+  const [lgR, lgG, lgB] = LIGHTING_GRADES[grade];
+  const needsProcess = (tintMode && colorHex) || qDark !== 1.0 || grade !== "daylight";
+
+  if (needsProcess) {
+    const imgData = g.getImageData(0, 0, sw, sh);
+    const d = imgData.data;
+
+    let maskData = null;
+    if (maskKey && COLONIST_2D_MANIFEST[bank]?.[maskKey]) {
+      const [mx, my, mw, mh] = COLONIST_2D_MANIFEST[bank][maskKey].r;
+      const mc = makeCanvas(mw, mh);
+      const mg = mc.getContext("2d", { willReadFrequently: true });
+      if (mg) {
+        mg.drawImage(atlas, mx, my, mw, mh, 0, 0, mw, mh);
+        maskData = mg.getImageData(0, 0, mw, mh).data;
+      }
+    }
+
+    const [tr, tg, tb] = colorHex ? hexToRgb(colorHex) : [255, 255, 255];
+    const hasIris = !!(irisHex && info.eyeL && info.eyeR);
+    const [irR, irG, irB] = hasIris ? hexToRgb(irisHex) : [0, 0, 0];
+    const exL = hasIris ? info.p[0] + info.eyeL[0] : -999;
+    const eyL = hasIris ? info.p[1] + info.eyeL[1] : -999;
+    const exR = hasIris ? info.p[0] + info.eyeR[0] : -999;
+    const eyR = hasIris ? info.p[1] + info.eyeR[1] : -999;
+
+    const mulR = qDark * lgR;
+    const mulG = qDark * lgG;
+    const mulB = qDark * lgB;
+
+    for (let i = 0, pIdx = 0; i < d.length; i += 4, pIdx++) {
+      const a = d[i + 3];
+      if (a === 0) continue;
+
+      const r = d[i], gr = d[i + 1], b = d[i + 2];
+      const lum = 0.299 * r + 0.587 * gr + 0.114 * b;
+      let or = r, og = gr, ob = b;
+
+      if (tintMode === "hair" && colorHex) {
+        const nL = clamp(lum / 112.0, 0.0, 2.2);
+        const dr = tr * 0.46, dg = tg * 0.42, db = tb * 0.48;
+        const sr = tr + (245 - tr) * 0.34 + 14;
+        const sg = tg + (222 - tg) * 0.34 + 14;
+        const sb = tb + (195 - tb) * 0.34 + 14;
+        let hr, hg, hb;
+        if (nL <= 1.0) {
+          const k = Math.pow(nL, 0.92);
+          hr = dr + (tr - dr) * k;
+          hg = dg + (tg - dg) * k;
+          hb = db + (tb - db) * k;
+        } else {
+          const k = clamp((nL - 1.0) / 1.05, 0.0, 1.0);
+          hr = tr + (sr - tr) * k;
+          hg = tg + (sg - tg) * k;
+          hb = tb + (sb - tb) * k;
+        }
+        const inkKeep = clamp((46.0 - lum) / 26.0, 0.0, 1.0);
+        or = hr * (1 - inkKeep) + r * inkKeep;
+        og = hg * (1 - inkKeep) + gr * inkKeep;
+        ob = hb * (1 - inkKeep) + b * inkKeep;
+      } else if (tintMode === "skin" && colorHex) {
+        const maxC = Math.max(r, gr, b), minC = Math.min(r, gr, b);
+        const chroma = maxC - minC;
+        const scleraKeep = clamp((lum - 216.0) / 24.0, 0.0, 1.0) * clamp((34.0 - chroma) / 18.0, 0.0, 1.0);
+        const inkKeep = clamp((68.0 - lum) / 36.0, 0.0, 1.0);
+        const keep = Math.max(scleraKeep, inkKeep);
+
+        const nL = clamp(lum / 188.0, 0.0, 1.45);
+        const dr = tr * 0.54, dg = tg * 0.45, db = tb * 0.44;
+        const hr0 = Math.min(255, tr * 1.14 + 14);
+        const hg0 = Math.min(255, tg * 1.14 + 10);
+        const hb0 = Math.min(255, tb * 1.14 + 7);
+        let sr, sg, sb;
+        if (nL <= 1.0) {
+          const k = Math.pow(nL, 0.88);
+          sr = dr + (tr - dr) * k;
+          sg = dg + (tg - dg) * k;
+          sb = db + (tb - db) * k;
+        } else {
+          const k = clamp((nL - 1.0) / 0.42, 0.0, 1.0);
+          sr = tr + (hr0 - tr) * k;
+          sg = tg + (hg0 - tg) * k;
+          sb = tb + (hb0 - tb) * k;
+        }
+        const subRed = clamp((r - gr) - 36.0, -12.0, 32.0);
+        sr += subRed * 0.46;
+        sg -= subRed * 0.13;
+
+        or = sr * (1 - keep) + r * keep;
+        og = sg * (1 - keep) + gr * keep;
+        ob = sb * (1 - keep) + b * keep;
+
+        if (hasIris && lum >= 42.0 && lum <= 172.0) {
+          const px = pIdx % sw;
+          const py = (pIdx / sw) | 0;
+          const dL = (px - exL) * (px - exL) + (py - eyL) * (py - eyL);
+          const dR = (px - exR) * (px - exR) + (py - eyR) * (py - eyR);
+          if (dL <= 30.0 || dR <= 30.0) {
+            const iNL = clamp(lum / 105.0, 0.35, 1.45);
+            or = irR * iNL;
+            og = irG * iNL;
+            ob = irB * iNL;
+          }
+        }
+      } else if ((tintMode === "garment" || tintMode === "trousers") && colorHex) {
+        const nL = clamp(lum / 138.0, 0.0, 1.85);
+        const dr = tr * 0.44, dg = tg * 0.45, db = tb * 0.50;
+        const hr0 = Math.min(255, tr * 1.22 + 12);
+        const hg0 = Math.min(255, tg * 1.22 + 12);
+        const hb0 = Math.min(255, tb * 1.22 + 12);
+        let cr, cg, cb;
+        if (nL <= 1.0) {
+          const k = Math.pow(nL, 0.92);
+          cr = dr + (tr - dr) * k;
+          cg = dg + (tg - dg) * k;
+          cb = db + (tb - db) * k;
+        } else {
+          const k = clamp((nL - 1.0) / 0.75, 0.0, 1.0);
+          cr = tr + (hr0 - tr) * k;
+          cg = tg + (hg0 - tg) * k;
+          cb = tb + (hb0 - tb) * k;
+        }
+        const inkKeep = clamp((56.0 - lum) / 30.0, 0.0, 1.0);
+        const trOut = cr * (1 - inkKeep) + r * inkKeep;
+        const tgOut = cg * (1 - inkKeep) + gr * inkKeep;
+        const tbOut = cb * (1 - inkKeep) + b * inkKeep;
+
+        if (maskData) {
+          const mw = maskData[i + 3] / 255.0;
+          or = r * (1 - mw) + trOut * mw;
+          og = gr * (1 - mw) + tgOut * mw;
+          ob = b * (1 - mw) + tbOut * mw;
+        } else {
+          or = trOut;
+          og = tgOut;
+          ob = tbOut;
+        }
+      }
+
+      d[i]     = clamp(Math.round(or * mulR), 0, 255);
+      d[i + 1] = clamp(Math.round(og * mulG), 0, 255);
+      d[i + 2] = clamp(Math.round(ob * mulB), 0, 255);
+    }
+    g.putImageData(imgData, 0, 0);
+  }
+
+  const entry = { canvas: c, info };
+  spriteCache.set(ck, entry);
+  if (spriteCache.size > MAX_CACHE) {
+    spriteCache.delete(spriteCache.keys().next().value);
+  }
+  return entry;
+}
+
+/**
+ * Local Anatomical Face-Mesh Expression Warper.
+ * Smoothly warps the character's OWN hand-illustrated facial features (brows, eyelids, cheeks,
+ * lips, chin, and any attached male beard!) with zero blurry ghosted face-patches and zero `fillRect` boxes.
+ */
+function buildExpressionKernels(headInfo, expr, talkOpen = 0) {
+  const [px0, py0] = headInfo.p;
+  const eLx = px0 + headInfo.eyeL[0], eLy = py0 + headInfo.eyeL[1];
+  const eRx = px0 + headInfo.eyeR[0], eRy = py0 + headInfo.eyeR[1];
+  const mx  = px0 + headInfo.mouth[0], my = py0 + headInfo.mouth[1];
+
+  const mcx = mx + 2.0, mcy = my + 1.2;
+  const mLx = mx - 10.0, mLy = my + 1.0;
+  const mRx = mx + 14.5, mRy = my + 0.8;
+
+  const bLinX = eLx + 7.5,  bLinY = eLy - 10.5;
+  const bLoutX = eLx - 6.0, bLoutY = eLy - 9.0;
+  const bRinX = eRx - 8.5,  bRinY = eRy - 10.8;
+  const bRoutX = eRx + 12.5, bRoutY = eRy - 9.0;
+
+  const kernels = [];
+  let mouthGap = 0;
+  let cornerArch = 0;
+  let showTeeth = false;
+
+  if (expr === "warm") {
+    kernels.push(
+      [mLx, mLy, 14.5, -1.1, -3.4],
+      [mRx, mRy, 17.5,  1.6, -4.2],
+      [mcx, mcy + 4.0, 14.0, 0.0, -0.8],
+      [eLx, eLy + 6.5, 11.5, 0.0, -1.2],
+      [eRx + 2.0, eRy + 7.0, 13.5, 0.0, -1.5],
+      [bLinX, bLinY, 14.0, 0.0, -1.0],
+      [bRinX, bRinY, 15.0, 0.0, -1.0],
+    );
+  } else if (expr === "bright") {
+    mouthGap = 5.2;
+    cornerArch = -3.3;
+    showTeeth = true;
+    kernels.push(
+      [mLx, mLy, 15.5, -1.3, -3.9],
+      [mRx, mRy, 18.5,  2.0, -4.8],
+      [eLx, eLy + 6.0, 12.5, 0.0, -1.9],
+      [eRx + 2.0, eRy + 6.5, 14.5, 0.0, -2.2],
+      [bLinX, bLinY, 15.0, 0.0, -1.8],
+      [bRinX, bRinY, 16.0, 0.0, -2.0],
+    );
+  } else if (expr === "wry") {
+    kernels.push(
+      [mRx, mRy, 18.0, 2.0, -4.7],
+      [mcx + 5.0, mcy, 13.5, 0.8, -2.0],
+      [mLx, mLy, 12.5, 0.4, 0.8],
+      [bRinX + 5.0, bRinY - 1.0, 17.0, 0.0, -2.6],
+      [bRoutX, bRoutY, 15.0, 0.0, -1.5],
+      [bLinX, bLinY, 15.0, 0.5, 1.3],
+      [eRx + 2.0, eRy + 6.5, 11.5, 0.0, -1.1],
+    );
+  } else if (expr === "focused") {
+    kernels.push(
+      [bLinX, bLinY, 17.5,  1.0,  2.4],
+      [bRinX, bRinY, 19.0, -1.2,  2.6],
+      [eLx, eLy + 5.5, 10.5, 0.0, -1.1],
+      [eRx, eRy + 5.5, 11.5, 0.0, -1.2],
+      [mLx, mLy, 12.5,  0.8,  0.4],
+      [mRx, mRy, 14.5, -1.0,  0.5],
+    );
+  } else if (expr === "concern") {
+    kernels.push(
+      [bLinX, bLinY, 16.5,  0.6, -3.6],
+      [bRinX, bRinY, 18.5, -0.8, -4.0],
+      [bLoutX, bLoutY, 14.0, 0.0,  1.5],
+      [bRoutX, bRoutY, 15.0, 0.0,  1.7],
+      [mLx, mLy, 13.5, -0.4,  2.5],
+      [mRx, mRy, 15.5,  0.4,  2.9],
+      [mcx, mcy, 12.0,  0.0, -0.8],
+    );
+  } else if (expr === "surprise") {
+    mouthGap = 4.2;
+    cornerArch = 0.5;
+    showTeeth = false;
+    kernels.push(
+      [bLinX, bLinY, 17.0, 0.0, -3.9],
+      [bLoutX, bLoutY, 16.0, 0.0, -3.3],
+      [bRinX, bRinY, 18.5, 0.0, -4.2],
+      [bRoutX, bRoutY, 17.0, 0.0, -3.5],
+      [eLx, eLy - 3.5, 10.0, 0.0, -1.6],
+      [eRx, eRy - 3.8, 11.5, 0.0, -1.8],
+      [mLx, mLy, 12.5,  1.4,  0.5],
+      [mRx, mRy, 14.5, -1.8,  0.5],
+    );
+  } else if (expr === "frown") {
+    kernels.push(
+      [mLx, mLy, 14.5, -0.5,  3.3],
+      [mRx, mRy, 17.0,  0.5,  3.8],
+      [mcx, mcy - 1.5, 12.5, 0.0, -1.1],
+      [bLinX, bLinY, 16.5,  0.5,  1.6],
+      [bRinX, bRinY, 18.0, -0.5,  1.8],
+    );
+  } else if (expr === "anger") {
+    kernels.push(
+      [bLinX, bLinY, 18.5,  1.3,  3.3],
+      [bRinX, bRinY, 20.5, -1.6,  3.6],
+      [bLoutX, bLoutY, 15.0, 0.0, -1.2],
+      [bRoutX, bRoutY, 16.0, 0.0, -1.4],
+      [eLx, eLy - 3.0, 9.5, 0.0,  1.1],
+      [eRx, eRy - 3.2, 11.0, 0.0,  1.3],
+      [eLx, eLy + 5.0, 9.5, 0.0, -1.0],
+      [eRx, eRy + 5.2, 11.0, 0.0, -1.1],
+      [mLx, mLy, 14.5, -0.4,  3.0],
+      [mRx, mRy, 16.5,  0.4,  3.4],
+      [mcx, mcy - 1.5, 11.5, 0.0, -1.0],
+    );
+  } else if (expr === "talking") {
+    const op = clamp(talkOpen, 0.15, 1.0);
+    mouthGap = 1.0 + op * 4.2;
+    cornerArch = -0.8 * op;
+    showTeeth = op > 0.42;
+    const narrow = (1.0 - op) * 0.8;
+    kernels.push(
+      [mLx, mLy, 12.5,  narrow, -0.6 * op],
+      [mRx, mRy, 14.5, -narrow, -0.8 * op],
+      [bLinX, bLinY, 15.5, 0.0, -1.5 * op],
+      [bRinX, bRinY, 16.5, 0.0, -1.7 * op],
+    );
+  }
+
+  if (mouthGap > 0.1) {
+    kernels.push(
+      [mcx, mcy - 4.0, 14.5, 0.0, -mouthGap * 0.24],
+      [mcx, mcy + 9.0, 25.0, 0.0,  mouthGap * 0.78],
+    );
+  }
+
+  return { kernels, mcx, mcy, mouthGap, cornerArch, showTeeth, bLinX, bLinY, bRinX, bRinY };
+}
+
+function getWarpedFaceSprite2D(baseSprite, headInfo, cacheTag, expr, talkStep = 0, isHeadSurface = true, lightMode = "daylight") {
+  if (!baseSprite || !headInfo?.eyeL || !expr || expr === "calm") return baseSprite;
+
+  const ck = `${cacheTag}:${expr}:${talkStep}:${isHeadSurface ? 1 : 0}:${lightMode}`;
+  const hit = warpedHeadCache.get(ck);
+  if (hit) return hit;
+
+  const srcCanvas = baseSprite.canvas;
+  const w = srcCanvas.width, h = srcCanvas.height;
+  const sg = srcCanvas.getContext("2d", { willReadFrequently: true });
+  if (!sg || typeof sg.getImageData !== "function") return baseSprite;
+
+  const srcData = sg.getImageData(0, 0, w, h).data;
+  const outCanvas = makeCanvas(w, h);
+  const og = outCanvas.getContext("2d", { willReadFrequently: true });
+  if (!og) return baseSprite;
+  const outImg = og.createImageData(w, h);
+  const dst = outImg.data;
+
+  const offX = baseSprite.info.p[0] - headInfo.p[0];
+  const offY = baseSprite.info.p[1] - headInfo.p[1];
+
+  const talkOpen = talkStep / 4.0;
+  const spec = buildExpressionKernels(headInfo, expr, talkOpen);
+  const kernels = spec.kernels.map(([cx, cy, rad, kdx, kdy]) => [cx + offX, cy + offY, rad, rad * rad, kdx, kdy]);
+
+  let minX = w, minY = h, maxX = 0, maxY = 0;
+  for (const [cx, cy, rad] of kernels) {
+    minX = Math.min(minX, Math.floor(cx - rad - 1));
+    minY = Math.min(minY, Math.floor(cy - rad - 1));
+    maxX = Math.max(maxX, Math.ceil(cx + rad + 1));
+    maxY = Math.max(maxY, Math.ceil(cy + rad + 1));
+  }
+  minX = clamp(minX, 0, w - 1);
+  minY = clamp(minY, 0, h - 1);
+  maxX = clamp(maxX, 0, w - 1);
+  maxY = clamp(maxY, 0, h - 1);
+
+  dst.set(srcData);
+
+  const [lgR, lgG, lgB] = LIGHTING_GRADES[lightMode] || LIGHTING_GRADES.daylight;
+  const mcx = spec.mcx + offX;
+  const mcy = spec.mcy + offY;
+  const halfW = expr === "surprise" ? 7.4 : 10.6;
+  const gx = (spec.bLinX + spec.bRinX) * 0.5 + offX;
+  const gy = (spec.bLinY + spec.bRinY) * 0.5 + (expr === "concern" ? -1.5 : 2.5) + offY;
+  const hasGlabella = isHeadSurface && (expr === "anger" || expr === "focused" || expr === "concern");
+  const glabellaStr = expr === "anger" ? 0.20 : 0.12;
+
+  for (let y = minY; y <= maxY; y++) {
+    for (let x = minX; x <= maxX; x++) {
+      let dx = 0, dy = 0;
+      for (let k = 0; k < kernels.length; k++) {
+        const [cx, cy, , r2, kdx, kdy] = kernels[k];
+        const qx = x - cx, qy = y - cy;
+        const d2 = qx * qx + qy * qy;
+        if (d2 < r2) {
+          const t = 1.0 - d2 / r2;
+          const wt = t * t;
+          dx += wt * kdx;
+          dy += wt * kdy;
+        }
+      }
+
+      const outIdx = (y * w + x) * 4;
+      if (Math.abs(dx) > 1e-3 || Math.abs(dy) > 1e-3) {
+        const sx = clamp(x - dx, 0, w - 1.001);
+        const sy = clamp(y - dy, 0, h - 1.001);
+        const x0 = sx | 0, y0 = sy | 0;
+        const fx = sx - x0, fy = sy - y0;
+        const i00 = (y0 * w + x0) * 4;
+        const i10 = i00 + 4;
+        const i01 = i00 + w * 4;
+        const i11 = i01 + 4;
+        const w00 = (1 - fx) * (1 - fy);
+        const w10 = fx * (1 - fy);
+        const w01 = (1 - fx) * fy;
+        const w11 = fx * fy;
+
+        dst[outIdx]     = Math.round(srcData[i00] * w00 + srcData[i10] * w10 + srcData[i01] * w01 + srcData[i11] * w11);
+        dst[outIdx + 1] = Math.round(srcData[i00 + 1] * w00 + srcData[i10 + 1] * w10 + srcData[i01 + 1] * w01 + srcData[i11 + 1] * w11);
+        dst[outIdx + 2] = Math.round(srcData[i00 + 2] * w00 + srcData[i10 + 2] * w10 + srcData[i01 + 2] * w01 + srcData[i11 + 2] * w11);
+        dst[outIdx + 3] = Math.round(srcData[i00 + 3] * w00 + srcData[i10 + 3] * w10 + srcData[i01 + 3] * w01 + srcData[i11 + 3] * w11);
+      }
+
+      if (!isHeadSurface && spec.mouthGap > 0.4 && dst[outIdx + 3] > 10) {
+        const u = (x - mcx) / (halfW * 0.96);
+        if (Math.abs(u) < 1.0) {
+          const spanProf = 1.0 - u * u;
+          const yMid = mcy + spec.mouthGap * 0.26 + spec.cornerArch * (u * u);
+          const halfG = (spec.mouthGap * 0.54) * Math.pow(spanProf, 0.78);
+          const cov = clamp((halfG - Math.abs(y - yMid)) * 1.15, 0.0, 1.0);
+          if (cov > 0.01) dst[outIdx + 3] = Math.round(dst[outIdx + 3] * (1.0 - cov * 0.94));
+        }
+      }
+      if (isHeadSurface && spec.mouthGap > 0.4 && dst[outIdx + 3] > 180) {
+        const u = (x - mcx) / halfW;
+        if (Math.abs(u) < 1.0) {
+          const spanProf = 1.0 - u * u;
+          const yMid = mcy + spec.mouthGap * 0.26 + spec.cornerArch * (u * u);
+          const halfG = (spec.mouthGap * 0.52) * Math.pow(spanProf, 0.78);
+          const dyM = y - yMid;
+          const cov = clamp((halfG - Math.abs(dyM)) * 1.15, 0.0, 1.0);
+          if (cov > 0.01) {
+            let cr = 64.0, cg = 26.0, cb = 25.0;
+            const tW = clamp((dyM - halfG * 0.22) / Math.max(0.6, halfG * 0.55), 0.0, 1.0) * spanProf;
+            cr = cr * (1 - tW) + 158.0 * tW;
+            cg = cg * (1 - tW) + 76.0 * tW;
+            cb = cb * (1 - tW) + 72.0 * tW;
+
+            if (spec.showTeeth) {
+              const toothBot = yMid - halfG * 0.04;
+              const twMask = clamp((toothBot - y) * 1.3, 0.0, 1.0) * clamp((0.88 - Math.abs(u)) * 3.5, 0.0, 1.0);
+              if (twMask > 0.01) {
+                const sh3d = 0.80 + 0.20 * Math.max(0.0, 1.0 - (u * 1.1) * (u * 1.1));
+                cr = cr * (1 - twMask) + 242.0 * sh3d * twMask;
+                cg = cg * (1 - twMask) + 233.0 * sh3d * twMask;
+                cb = cb * (1 - twMask) + 218.0 * sh3d * twMask;
+              }
+            }
+            const rimAo = 0.72 + 0.28 * clamp((cov - 0.25) / 0.55, 0.0, 1.0);
+            cr *= rimAo * lgR;
+            cg *= rimAo * lgG;
+            cb *= rimAo * lgB;
+            dst[outIdx]     = clamp(Math.round(dst[outIdx] * (1 - cov) + cr * cov), 0, 255);
+            dst[outIdx + 1] = clamp(Math.round(dst[outIdx + 1] * (1 - cov) + cg * cov), 0, 255);
+            dst[outIdx + 2] = clamp(Math.round(dst[outIdx + 2] * (1 - cov) + cb * cov), 0, 255);
+          }
+        }
+      }
+
+      if (hasGlabella && dst[outIdx + 3] > 180) {
+        const gd = ((x - gx) / 3.4) ** 2 + ((y - gy) / 6.5) ** 2;
+        if (gd < 3.2) {
+          const gw = Math.exp(-gd * 1.4) * glabellaStr;
+          dst[outIdx]     = Math.round(dst[outIdx] * (1 - gw));
+          dst[outIdx + 1] = Math.round(dst[outIdx + 1] * (1 - gw));
+          dst[outIdx + 2] = Math.round(dst[outIdx + 2] * (1 - gw));
+        }
+      }
+    }
+  }
+
+  og.putImageData(outImg, 0, 0);
+  const entry = { canvas: outCanvas, info: baseSprite.info };
+  warpedHeadCache.set(ck, entry);
+  if (warpedHeadCache.size > MAX_WARP_CACHE) {
+    warpedHeadCache.delete(warpedHeadCache.keys().next().value);
+  }
+  return entry;
+}
+
+function drawPart(ctx, sprite, worldX, worldY, scaleX, scaleY, rotRad = 0, flipX = false, alpha = 1.0) {
+  if (!sprite) return;
+  const { canvas, info } = sprite;
+  const [px, py] = info.p;
+  ctx.save();
+  if (alpha < 0.995) ctx.globalAlpha *= alpha;
+  ctx.translate(worldX, worldY);
+  if (Math.abs(rotRad) > 1e-4) ctx.rotate(rotRad);
+  ctx.scale(flipX ? -scaleX : scaleX, scaleY);
+  ctx.drawImage(canvas, -px, -py);
+  ctx.restore();
+}
+
+/**
+ * Zero-shear affine 2D bone segment renderer mapping `(p) -> (p + end)` onto `p0 -> p1`
+ * with exact endpoint meeting so forearms, hands, thighs, shins, and boots never detach.
+ */
+function drawBone(ctx, sprite, p0, p1, baseS, flipX = false, widthMul = 1.0, customStart = null, customEndVec = null) {
+  if (!sprite) return;
+  const { canvas, info } = sprite;
+  const [px, py] = customStart || info.p;
+  const endVec = customEndVec || info.end;
+  if (!endVec) return;
+
+  const [ex, ey] = endVec;
+  const fx = flipX ? -ex : ex;
+  const fy = ey;
+  const restPx = Math.hypot(fx, fy) || 1;
+  const restAng = Math.atan2(fy, fx);
+
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  const tgtUnits = Math.hypot(dx, dy) || 0.01;
+  const tgtAng = Math.atan2(dy, dx);
+
+  const alongS = clamp(tgtUnits / (restPx * baseS), 0.45, 1.65) * baseS;
+  const perpS = baseS * widthMul;
+
+  ctx.save();
+  ctx.translate(p0.x, p0.y);
+  ctx.rotate(tgtAng);
+  ctx.scale(alongS, perpS);
+  ctx.rotate(-restAng);
+  if (flipX) ctx.scale(-1, 1);
+  ctx.drawImage(canvas, -px, -py);
+  ctx.restore();
+}
+
+function transformSocket(sock, waistX, waistY, sx, sy, rotRad, flipX) {
+  const lx = (flipX ? -sock[0] : sock[0]) * sx;
+  const ly = sock[1] * sy;
+  const c = Math.cos(rotRad), s = Math.sin(rotRad);
+  return {
+    x: waistX + lx * c - ly * s,
+    y: waistY + lx * s + ly * c,
+  };
+}
+
+const MAKEUP_HEX = {
+  eyeshadow: { rose: "rgba(176,104,112,0.34)", copper: "rgba(178,108,74,0.36)", plum: "rgba(122,82,118,0.36)", smoky: "rgba(74,64,68,0.38)" },
+  blush:     { rose: "rgba(198,105,108,0.22)", peach: "rgba(212,126,96,0.22)", berry: "rgba(166,82,104,0.24)" },
+  lipstick:  { rose: "rgba(174,88,96,0.48)", coral: "rgba(196,98,82,0.48)", berry: "rgba(138,58,82,0.54)", red: "rgba(172,48,52,0.56)" },
+};
+
+function drawFacialDetailsOverlay(ctx, headInfo, look, pose, rig, life, headAnchor, headS, headRot, flipH, skinHex, hairHex, lightMode) {
+  if (!headInfo?.eyeL || !headInfo?.eyeR || !headInfo?.mouth) return;
+
+  const [lgR, lgG, lgB] = LIGHTING_GRADES[lightMode] || LIGHTING_GRADES.daylight;
+  const [sr0, sg0, sb0] = hexToRgb(skinHex);
+  const sr = clamp(sr0 * lgR, 0, 255), sg = clamp(sg0 * lgG, 0, 255), sb = clamp(sb0 * lgB, 0, 255);
+  const lidFill = `rgb(${Math.round(sr * 0.90)}, ${Math.round(sg * 0.84)}, ${Math.round(sb * 0.80)})`;
+  const creaseCol = `rgba(${Math.round(sr * 0.45)}, ${Math.round(sg * 0.34)}, ${Math.round(sb * 0.30)}, 0.58)`;
+  const scarShadow = `rgba(${Math.round(sr * 0.56)}, ${Math.round(sg * 0.38)}, ${Math.round(sb * 0.36)}, 0.58)`;
+  const scarHighlight = `rgba(${Math.min(255, Math.round(sr * 1.18 + 16))}, ${Math.min(255, Math.round(sg * 1.12 + 12))}, ${Math.min(255, Math.round(sb * 1.10 + 10))}, 0.52)`;
+
+  const expr = pose.expressionOverride || look.expression || "calm";
+  const brows = look.brows || "soft";
+  const freckles = look.freckles || "none";
+  const lines = look.lines || "none";
+  const scar = look.scar || "none";
+
+  ctx.save();
+  ctx.translate(headAnchor.x, headAnchor.y);
+  if (Math.abs(headRot) > 1e-4) ctx.rotate(headRot);
+  ctx.scale(flipH ? -headS[0] : headS[0], headS[1]);
+
+  const [eLx, eLy] = headInfo.eyeL;
+  const [eRx, eRy] = headInfo.eyeR;
+  const [mx, my] = headInfo.mouth;
+
+  // 1. Female 4-part Makeup (+ Legacy Makeup)
+  if (rig.female) {
+    const esh = faceOption(look, "eyeshadow");
+    const eln = faceOption(look, "eyeliner");
+    const bls = faceOption(look, "blush");
+    const lip = faceOption(look, "lipstick");
+
+    if (esh !== "none" && MAKEUP_HEX.eyeshadow[esh]) {
+      ctx.fillStyle = MAKEUP_HEX.eyeshadow[esh];
+      ctx.beginPath();
+      ctx.ellipse(eLx, eLy - 3.6, 6.5, 3.2, -0.05, Math.PI, 0);
+      ctx.ellipse(eRx, eRy - 3.8, 8.2, 3.6, 0.04, Math.PI, 0);
+      ctx.fill();
+    }
+    if (bls !== "none" && MAKEUP_HEX.blush[bls]) {
+      ctx.fillStyle = MAKEUP_HEX.blush[bls];
+      ctx.beginPath();
+      ctx.ellipse(eLx - 3.5, eLy + 15.5, 7.5, 5.2, 0.1, 0, Math.PI * 2);
+      ctx.ellipse(eRx + 7.5, eRy + 16.0, 10.5, 6.4, -0.15, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (lip !== "none" && MAKEUP_HEX.lipstick[lip] && !["bright", "surprise", "talking"].includes(expr)) {
+      ctx.fillStyle = MAKEUP_HEX.lipstick[lip];
+      ctx.beginPath();
+      ctx.ellipse(mx + 1.5, my + 1.2, 10.5, 3.8, 0.02, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (eln !== "none") {
+      ctx.strokeStyle = "rgba(42, 26, 22, 0.78)";
+      ctx.lineWidth = eln === "bold" ? 2.0 : 1.35;
+      ctx.lineCap = "round";
+      const wing = eln === "winged" ? 4.2 : 1.2;
+      ctx.beginPath();
+      ctx.moveTo(eRx - 7.5, eRy - 1.5);
+      ctx.quadraticCurveTo(eRx, eRy - 5.0, eRx + 8.5 + wing, eRy - 1.5 - (eln === "winged" ? 2.4 : 0));
+      ctx.stroke();
+    }
+  }
+
+  // 2. Freckles
+  if (freckles !== "none") {
+    ctx.fillStyle = `rgba(${Math.round(sr * 0.58)}, ${Math.round(sg * 0.38)}, ${Math.round(sb * 0.28)}, 0.42)`;
+    const pts = [
+      [eLx - 4, eLy + 12], [eLx + 1, eLy + 14], [eLx + 8, eLy + 11],
+      [eRx - 6, eRy + 11], [eRx + 2, eRy + 13], [eRx + 8, eRy + 15], [eRx + 13, eRy + 13],
+    ];
+    if (freckles === "sunkissed") {
+      pts.push([eLx + 14, eLy + 9], [eRx - 11, eRy + 10], [eRx + 5, eRy + 18], [eLx - 2, eLy + 17]);
+    }
+    for (const [fx, fy] of pts) {
+      ctx.beginPath();
+      ctx.arc(fx, fy, 1.25, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // 3. Character Lines
+  if (lines !== "none") {
+    ctx.strokeStyle = creaseCol;
+    ctx.lineWidth = 1.15;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(mx - 12, my - 5);
+    ctx.quadraticCurveTo(mx - 15, my + 1, mx - 13, my + 6);
+    ctx.moveTo(mx + 15, my - 6);
+    ctx.quadraticCurveTo(mx + 19, my + 1, mx + 16, my + 7);
+    if (lines === "seasoned") {
+      ctx.moveTo(eRx + 9, eRy - 2);
+      ctx.lineTo(eRx + 14, eRy - 4);
+      ctx.moveTo(eRx + 9, eRy + 1);
+      ctx.lineTo(eRx + 14, eRy + 2);
+      ctx.moveTo((eLx + eRx) * 0.5 - 6, eLy - 19);
+      ctx.quadraticCurveTo((eLx + eRx) * 0.5 + 2, eLy - 20.5, (eLx + eRx) * 0.5 + 11, eLy - 19);
+    }
+    ctx.stroke();
+  }
+
+  // 4. Eyebrow Shape Nuance
+  if (brows !== "soft") {
+    const [hr, hg, hb] = hexToRgb(hairHex);
+    ctx.strokeStyle = `rgba(${Math.round(hr * 0.72)}, ${Math.round(hg * 0.68)}, ${Math.round(hb * 0.68)}, ${brows === "fine" ? 0.35 : 0.60})`;
+    ctx.lineWidth = brows === "bushy" ? 3.0 : brows === "fine" ? 1.05 : 1.8;
+    ctx.lineCap = "round";
+    const arch = brows === "arched" ? -2.6 : brows === "straight" ? 1.1 : brows === "angled" ? -2.0 : -0.8;
+    const tilt = expr === "anger" || expr === "focused" ? 2.2 : expr === "concern" ? -2.4 : expr === "surprise" ? -2.8 : 0;
+    ctx.beginPath();
+    ctx.moveTo(eLx - 6, eLy - 9.5 - arch * 0.3);
+    ctx.quadraticCurveTo(eLx + 1, eLy - 11.5 + arch, eLx + 8, eLy - 9.5 + tilt);
+    ctx.moveTo(eRx - 8, eRy - 10.0 + tilt);
+    ctx.quadraticCurveTo(eRx + 1, eRy - 12.2 + arch, eRx + 11, eRy - 9.2 - arch * 0.3);
+    ctx.stroke();
+  }
+
+  // 5. Live Eyelid Blinking
+  if (life?.blink > 0.06) {
+    const bh = clamp(life.blink, 0, 1);
+    ctx.fillStyle = lidFill;
+    ctx.beginPath();
+    ctx.ellipse(eLx, eLy - 2.2 + bh * 2.2, 7.6, 5.2 * bh, 0, 0, Math.PI * 2);
+    ctx.ellipse(eRx, eRy - 2.4 + bh * 2.4, 9.2, 5.6 * bh, 0, 0, Math.PI * 2);
+    ctx.fill();
+    if (bh > 0.65) {
+      ctx.strokeStyle = "rgba(44, 28, 22, 0.82)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(eLx - 6.5, eLy + 1.2);
+      ctx.quadraticCurveTo(eLx, eLy + 3.0, eLx + 6.5, eLy + 1.0);
+      ctx.moveTo(eRx - 8.0, eRy + 1.2);
+      ctx.quadraticCurveTo(eRx, eRy + 3.2, eRx + 8.5, eRy + 1.0);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  // 6. NON-MIRRORED Anatomical Scars (`brow`, `cheek`, `chin`, `bridge`)
+  if (scar && scar !== "none") {
+    ctx.save();
+    ctx.translate(headAnchor.x, headAnchor.y);
+    if (Math.abs(headRot) > 1e-4) ctx.rotate(headRot);
+    ctx.scale(headS[0], headS[1]);
+
+    const mapX = (u) => (flipH ? -u : u);
+    const anatLeftEyeX = flipH ? -eLx : eRx;
+    const anatLeftEyeY = flipH ? eLy : eRy;
+    const foreshorten = flipH ? 0.68 : 1.0;
+
+    let x0, y0, x1, y1;
+    if (scar === "brow") {
+      x0 = anatLeftEyeX + 3.5 * foreshorten;
+      y0 = anatLeftEyeY - 17.5;
+      x1 = anatLeftEyeX + 1.0 * foreshorten;
+      y1 = anatLeftEyeY - 5.0;
+    } else if (scar === "cheek") {
+      x0 = anatLeftEyeX - 1.0 * foreshorten;
+      y0 = anatLeftEyeY + 11.0;
+      x1 = anatLeftEyeX + 11.5 * foreshorten;
+      y1 = anatLeftEyeY + 23.0;
+    } else if (scar === "bridge") {
+      const midX = mapX((eLx + eRx) * 0.45 - 6.0);
+      x0 = midX - 5.5;
+      y0 = eLy + 3.0;
+      x1 = midX + 6.5;
+      y1 = eLy + 8.5;
+    } else {
+      const cmx = mapX(mx);
+      x0 = cmx - 3.5;
+      y0 = my + 12.0;
+      x1 = cmx + 4.5;
+      y1 = my + 21.5;
+    }
+
+    ctx.lineCap = "round";
+    ctx.strokeStyle = scarShadow;
+    ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+
+    ctx.strokeStyle = scarHighlight;
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    ctx.moveTo(x0 + 1.1, y0 + 0.4);
+    ctx.lineTo(x1 + 1.1, y1 + 0.4);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+/**
+ * Main Asset-Based 2D Character Compositor.
+ * Returns `[workHandX, workHandY]` if assets are loaded and rendered, or `null` if still loading / headless Node.
+ */
+export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) {
+  if (!assetsLoaded) {
+    loadColonistAssets2D();
+    return null;
+  }
+
+  const gender = rig.female ? "female" : "male";
+  const skin = look.skin || "#e0b08a";
+  const hairCol = look.hair || "#5a3a26";
+  const style = look.style || "short";
+  const iris = look.iris || "#6a4a30";
+  const jacketCol = look.jacket || "#c9764a";
+  const topKind = ["field-jacket", "work-vest", "overshirt"].includes(look.top) ? look.top : "field-jacket";
+  const trouserKind = ["work", "patched", "trail"].includes(look.trousers) ? look.trousers : "work";
+  const pantsCol = trouserKind === "patched" ? "#656459" : trouserKind === "trail" ? "#847058" : "#4d5c64";
+  const bootKind = look.boots === "riding" ? "riding" : "lace-up";
+  const preset = ["classic", "angular", "soft", "broad"].includes(look.face_preset) ? look.face_preset : "classic";
+
+  const lightMode = LIGHTING_GRADES[pose.lighting] ? pose.lighting : "daylight";
+  const envBright = lightMode === "twilight" ? 0.88 : lightMode === "lantern" ? 0.92 : 1.0;
+
+  // Exact 4-quadrant turnaround orientation (`SE`: front-left, `SW`: front-right, `NW`: rear-right, `NE`: rear-left)!
+  const tQuad = rig.torsoQuad || "SE";
+  const hQuad = rig.headQuad || tQuad;
+  const isBackT = tQuad === "NW" || tQuad === "NE";
+  const isBackH = hQuad === "NW" || hQuad === "NE";
+  const flipT = tQuad === "SW" || tQuad === "NW";
+  const flipH = hQuad === "SW" || hQuad === "NW";
+
+  const bScale = rig.buildScale ?? 1.0;
+  const hScale = rig.heightScale ?? 1.0;
+  const shScale = rig.shoulderScale ?? 1.0;
+  const hipScale = rig.hipScale ?? 1.0;
+
+  // Expressive horizontal body-proportion scaling for Torso (Shoulders + Build), Pelvis (Hips + Build), Arms & Legs!
+  const torsoWidthMul = bScale * (0.20 + 0.56 * shScale + 0.24 * hipScale);
+  const pelvisWidthMul = bScale * hipScale;
+  const armWidthMul = bScale * (0.65 + 0.35 * shScale);
+  const thighWidthMul = bScale * (0.46 + 0.54 * hipScale);
+  const shinWidthMul = bScale * (0.72 + 0.28 * hipScale);
+
+  const faceW = 1.0 + clamp(((look.face_width ?? 50) - 50) * 0.0009, -0.045, 0.045);
+  const faceL = 1.0 + clamp(((look.face_length ?? 50) - 50) * 0.0009, -0.045, 0.045);
+  const headScaleXY = [HEAD_S * faceW, HEAD_S * faceL];
+
+  const spDx = rig.shoulderCenter.x - rig.waist.x;
+  const spDy = rig.shoulderCenter.y - rig.waist.y;
+  const torsoRot = Math.atan2(spDx, -spDy) * 0.88;
+
+  const tDir = isBackT ? "NW" : "SE";
+  const tKey = `torso_${gender}_${topKind}_${tDir}`;
+  const torsoSprite = getTintedSprite2D("body", tKey, "garment", jacketCol, `${tKey}_mask`, null, envBright, lightMode);
+  if (!torsoSprite) return null;
+
+  const tSx = TORSO_S * torsoWidthMul;
+  const tSy = TORSO_S * hScale;
+  const waistX = rig.waist.x;
+  const waistY = rig.waist.y + 2.2 * hScale;
+
+  const neckSock = transformSocket(torsoSprite.info.neck, waistX, waistY, tSx, tSy, torsoRot, flipT);
+  const shNearSock = transformSocket(torsoSprite.info.shNear, waistX, waistY, tSx, tSy, torsoRot, flipT);
+  const shFarSock = transformSocket(torsoSprite.info.shFar, waistX, waistY, tSx, tSy, torsoRot, flipT);
+
+  const headAnchor = {
+    x: neckSock.x + (rig.headCenter.x - rig.neckTop.x) * 0.35,
+    y: neckSock.y + (isBackH ? 2.4 : 1.5) * hScale,
+  };
+  const headRot = rig.angles.headRoll + torsoRot * 0.32;
+  const lagRot = rig.secondaryLag.trailAngle * (flipH ? 1.0 : -1.0);
+
+  const armsSorted = [rig.armL, rig.armR].sort(
+    (a, b) => (a.shoulder.z + a.wrist.z * 0.5) - (b.shoulder.z + b.wrist.z * 0.5)
+  );
+  const legsSorted = [rig.legL, rig.legR].sort(
+    (a, b) => (a.hip.z + a.ankle.z) - (b.hip.z + b.ankle.z)
+  );
+
+  const hasIKProp = !!(
+    rig.broom || rig.heldProp ||
+    ["sit", "crouch", "pickup", "gather", "machinery", "pump", "open-door"].includes(rig.act)
+  );
+  const snapArm = (arm, sock) => {
+    const ox = sock.x - arm.shoulder.x;
+    const oy = sock.y - arm.shoulder.y;
+    const kMid = hasIKProp ? 0.48 : 0.92;
+    const kEnd = hasIKProp ? 0.22 : 0.88;
+    return {
+      ...arm,
+      shoulder: { x: sock.x, y: sock.y, z: arm.shoulder.z },
+      elbow:    { x: arm.elbow.x + ox * kMid, y: arm.elbow.y + oy * kMid, z: arm.elbow.z },
+      wrist:    { x: arm.wrist.x + ox * kEnd, y: arm.wrist.y + oy * kEnd, z: arm.wrist.z },
+    };
+  };
+
+  const farArm = snapArm(armsSorted[0], shFarSock);
+  const nearArm = snapArm(armsSorted[1], shNearSock);
+  const workHand = farArm.side === 1 ? farArm.wrist : nearArm.wrist;
+
+  const renderArm = (arm, isFar) => {
+    const dk = (isFar ? 0.84 : 1.0) * envBright;
+    const isRolled = topKind === "work-vest" || topKind === "overshirt";
+
+    if (isRolled) {
+      const fore = getTintedSprite2D("body", "arm_bare_fore", "skin", skin, null, null, dk, lightMode);
+      const upper = getTintedSprite2D("body", "arm_rolled_upper", null, null, null, null, dk, lightMode);
+      drawBone(ctx, fore, arm.elbow, arm.wrist, ARM_S * 0.92, flipT, bScale);
+      drawBone(ctx, upper, arm.shoulder, arm.elbow, ARM_S * 1.02, flipT, armWidthMul);
+    } else {
+      const upper = getTintedSprite2D("body", "arm_jacket_upper", "garment", jacketCol, null, null, dk, lightMode);
+      const fore = getTintedSprite2D("body", "arm_jacket_fore", "garment", jacketCol, null, null, dk, lightMode);
+      drawBone(ctx, upper, arm.shoulder, arm.elbow, ARM_S * 0.96, flipT, armWidthMul);
+      drawBone(ctx, fore, arm.elbow, arm.wrist, ARM_S * 0.92, flipT, bScale);
+    }
+
+    const handKey = arm.gripping ? "hand_grip" : "hand_open";
+    const handSp = getTintedSprite2D("body", handKey, "skin", skin, null, null, dk, lightMode);
+    const hAng = Math.atan2(arm.wrist.y - arm.elbow.y, arm.wrist.x - arm.elbow.x) - Math.PI / 2;
+    drawPart(ctx, handSp, arm.wrist.x, arm.wrist.y, ARM_S * 0.84 * bScale, ARM_S * 0.84 * bScale, hAng, flipT);
+  };
+
+  // Anatomical Trouser-and-Boot Layering:
+  // - `lace-up`: Boot is drawn FIRST underneath the trouser cuff; `shin_work` drapes naturally OVER the boot's upper ankle shaft!
+  // - `riding`: Tapered `shin_tucked` descends INTO the open 3D leather mouth of a collinear bone-aligned tall riding boot!
+  const renderLeg = (leg, isFar) => {
+    const dk = (isFar ? 0.84 : 1.0) * envBright;
+    const thKey = COLONIST_2D_MANIFEST.body[`thigh_${trouserKind}`] ? `thigh_${trouserKind}` : "thigh_work";
+    const thigh = getTintedSprite2D("body", thKey, "trousers", pantsCol, null, null, dk, lightMode);
+
+    const sdx = leg.ankle.x - leg.knee.x;
+    const sdy = leg.ankle.y - leg.knee.y;
+    const sLen = Math.hypot(sdx, sdy) || 1;
+    const ux = sdx / sLen, uy = sdy / sLen;
+    const shinAng = Math.atan2(sdx, sdy); // angle from vertical down
+
+    if (bootKind === "riding") {
+      const bKey = isBackT ? "boot_riding_NW" : "boot_riding_SE";
+      const bootSp = getTintedSprite2D("body", bKey, null, null, null, null, dk, lightMode);
+      const shinTucked = getTintedSprite2D("body", "shin_tucked", "trousers", pantsCol, null, null, dk, lightMode)
+        || getTintedSprite2D("body", "shin_work", "trousers", pantsCol, null, null, dk, lightMode);
+
+      // Mid-calf boot mouth (`55%` up from ankle toward knee) & tucked shin endpoint inside boot shaft
+      const bootTop = {
+        x: leg.ankle.x + (leg.knee.x - leg.ankle.x) * 0.55,
+        y: leg.ankle.y + (leg.knee.y - leg.ankle.y) * 0.55,
+      };
+      const tuckEnd = {
+        x: leg.ankle.x + (leg.knee.x - leg.ankle.x) * 0.24,
+        y: leg.ankle.y + (leg.knee.y - leg.ankle.y) * 0.24,
+      };
+
+      // 1. Dark inner leather boot-mouth back rim (BEHIND the trouser shin entering the boot!)
+      const shaftAxisAng = Math.atan2(sdy, sdx) - Math.PI / 2;
+      ctx.save();
+      ctx.translate(bootTop.x + (flipT ? -0.35 : 0.35), bootTop.y + 0.35);
+      ctx.rotate(shaftAxisAng);
+      ctx.fillStyle = `rgba(${Math.round(38 * dk)}, ${Math.round(24 * dk)}, ${Math.round(17 * dk)}, 0.90)`;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 3.65 * shinWidthMul, 1.35, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // 2. Thigh + Tapered Trouser Shin descending cleanly INTO the open boot mouth
+      drawBone(ctx, thigh, leg.hip, leg.knee, LIMB_S, flipT, thighWidthMul);
+      drawBone(ctx, shinTucked, leg.knee, tuckEnd, LIMB_S, flipT, shinWidthMul * 0.94);
+
+      // 3. Soft inward tuck ambient-occlusion shadow cast onto trouser shin right at the boot-mouth lip
+      ctx.save();
+      ctx.translate(bootTop.x, bootTop.y + 0.9);
+      ctx.rotate(shaftAxisAng);
+      ctx.fillStyle = "rgba(22, 14, 10, 0.26)";
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 3.4 * shinWidthMul, 1.45, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // 4. Tall Riding Boot locked 100% collinear along `bootTop -> leg.ankle` (`widthMul` matched to shin!)
+      if (bootSp?.info?.end) {
+        drawBone(ctx, bootSp, bootTop, leg.ankle, BOOT_S * 1.12, flipT, shinWidthMul * 0.98);
+      } else {
+        drawPart(ctx, bootSp, leg.ankle.x, leg.ankle.y, BOOT_S * 1.10 * shinWidthMul, BOOT_S * 1.10, -shinAng * 0.85, flipT);
+      }
+    } else {
+      // `lace-up` Work Boots: Boot sits UNDERNEATH the draped trouser cuff (`shin_work`)!
+      const bootSp = getTintedSprite2D("body", "boot_lace_front", null, null, null, null, dk, lightMode);
+      const shin = getTintedSprite2D("body", "shin_work", "trousers", pantsCol, null, null, dk, lightMode);
+      const bS = BOOT_S * 1.12;
+      const bSx = bS * (0.65 + 0.35 * shinWidthMul);
+      const bRot = -shinAng * 0.64 + leg.pitch * (flipT ? 0.22 : -0.22);
+
+      // 1. Lace-up boot drawn FIRST so its upper ankle collar & pull-loop tuck INSIDE the pant leg!
+      drawPart(ctx, bootSp, leg.ankle.x, leg.ankle.y, bSx, bS, bRot, flipT);
+
+      // 2. Subtle trouser-cuff cast shadow over the upper laces/instep
+      const cuffEnd = { x: leg.ankle.x + ux * 1.35, y: leg.ankle.y + uy * 1.35 };
+      ctx.save();
+      ctx.translate(cuffEnd.x + (flipT ? 0.5 : -0.5), cuffEnd.y + 0.55);
+      ctx.rotate(Math.atan2(sdy, sdx) - Math.PI / 2);
+      ctx.fillStyle = "rgba(24, 16, 12, 0.25)";
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 3.7 * shinWidthMul, 1.3, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // 3. Thigh + Draped Trouser Shin (`shin_work`) drawn OVER the boot's upper ankle shaft!
+      drawBone(ctx, thigh, leg.hip, leg.knee, LIMB_S, flipT, thighWidthMul);
+      drawBone(ctx, shin, leg.knee, cuffEnd, LIMB_S, flipT, shinWidthMul);
+    }
+  };
+
+  ctx.save();
+
+  // Layer 1: Rear Hair (behind shoulders & neck when front-facing SE/SW; cranial dome locked to headRot!)
+  if (!isBackH && style !== "bald" && style !== "shaved") {
+    const rearHair = getTintedSprite2D("hair", `hair_${style}_rear_SE`, "hair", hairCol, null, null, envBright * 0.94, lightMode);
+    if (rearHair) {
+      drawPart(ctx, rearHair, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot + lagRot * 0.04, flipH);
+    }
+  }
+
+  // Layer 3: Far-Side Arm & Hand
+  renderArm(farArm, true);
+
+  // Layer 4–5: Far Leg -> Tailored Pelvis (scaled by Hips!) -> Near Leg + Footwear
+  renderLeg(legsSorted[0], true);
+  const pelKey = isBackT ? "pelvis_NW" : "pelvis_SE";
+  const pelSp = getTintedSprite2D("body", pelKey, "trousers", pantsCol, null, null, envBright, lightMode);
+  drawPart(ctx, pelSp, rig.pelvis.x, rig.pelvis.y - 4.4 * hScale, PELVIS_S * pelvisWidthMul, PELVIS_S, torsoRot * 0.35, flipT);
+  renderLeg(legsSorted[1], false);
+
+  // Direction-Dependent Collar, Neck & Head Occlusion:
+  // - Rear (`NW` / `NE`): Head & nape tuck behind back jacket collar (`headNW` -> `torsoSprite` -> `hairNW`).
+  // - Front (`SE` / `SW`): Base `torsoSprite` (with shaded inner-collar lining) -> `headSE` (full clavicle-depth neck)
+  //   -> `collarSprite` (`collar_*_SE` front shirt rim & folded lapels occluding lower/side neck!) -> `beard` / `scarf` / `hairFront`.
+  if (isBackH) {
+    const headNW = getTintedSprite2D("heads", `head_${gender}_NW`, "skin", skin, null, null, envBright, lightMode);
+    drawPart(ctx, headNW, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot, flipH);
+
+    drawPart(ctx, torsoSprite, waistX, waistY, tSx, tSy, torsoRot, flipT);
+
+    if (look.cosmetic === "scarf") {
+      const scarfNW = getTintedSprite2D("body", "scarf_NW", null, null, null, null, envBright, lightMode);
+      drawPart(ctx, scarfNW, neckSock.x, neckSock.y + 2.0, 0.148 * torsoWidthMul / bScale, 0.148, torsoRot + lagRot * 0.24, flipT);
+    }
+
+    if (style !== "bald") {
+      const nwHairKey = style === "shaved" ? "hair_shaved_NW" : `hair_${style}_NW`;
+      const hairNW = getTintedSprite2D("hair", nwHairKey, "hair", hairCol, null, null, envBright, lightMode);
+      drawPart(ctx, hairNW, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot + lagRot * 0.06, flipH);
+    }
+
+    if (look.cosmetic === "hat") {
+      const hatNW = getTintedSprite2D("heads", "hat_wayfarer_NW", null, null, null, null, envBright, lightMode);
+      drawPart(ctx, hatNW, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot, flipH);
+    }
+  } else {
+    // 1. Base Torso (including back inner-collar band behind the colonist's neck)
+    drawPart(ctx, torsoSprite, waistX, waistY, tSx, tSy, torsoRot, flipT);
+
+    // 2. Head & Clavicle-Depth Neck seated directly inside the collar cavity
+    const expr = pose.expressionOverride || look.expression || "calm";
+    const tTalk = rig.time > 0 ? rig.time : 0.35;
+    const talkStep = expr === "talking"
+      ? Math.min(4, Math.max(1, Math.round((0.25 + 0.75 * Math.abs(Math.sin(tTalk * 8.6) * Math.cos(tTalk * 3.5))) * 4)))
+      : 0;
+
+    const headKey = `head_${gender}_${preset}_SE`;
+    const baseHeadSE = getTintedSprite2D("heads", headKey, "skin", skin, null, iris, envBright, lightMode);
+    const headSE = baseHeadSE
+      ? getWarpedFaceSprite2D(baseHeadSE, baseHeadSE.info, `${headKey}:${skin}:${iris}`, expr, talkStep, true, lightMode)
+      : null;
+    drawPart(ctx, headSE, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot, flipH);
+
+    if (baseHeadSE) {
+      drawFacialDetailsOverlay(ctx, baseHeadSE.info, look, pose, rig, life, headAnchor, headScaleXY, headRot, flipH, skin, hairCol, lightMode);
+    }
+
+    // 3. Layer 14 Clothing Overlay: Front Shirt Neckline, Henley/Blouse Placket & Folded Collar Lapels
+    //    cleanly occluding the base & sides of the neck (with collar-cast AO shadow) so the neck emerges OUT OF the clothes!
+    const cKey = `collar_${gender}_${topKind}_SE`;
+    const collarSprite = getTintedSprite2D("body", cKey, "garment", jacketCol, `${cKey}_mask`, null, envBright, lightMode);
+    if (collarSprite) {
+      drawPart(ctx, collarSprite, waistX, waistY, tSx, tSy, torsoRot, flipT);
+    }
+
+    // 4. Facial Hair (drawn after front collar so full beards naturally drape over the shirt collar!)
+    const fh = look.facial_hair || "none";
+    if (!rig.female && fh !== "none") {
+      const beardKey = `beard_${fh}_SE`;
+      const baseBeard = getTintedSprite2D("heads", beardKey, "hair", hairCol, null, null, envBright, lightMode);
+      const beardSp = (baseBeard && baseHeadSE)
+        ? getWarpedFaceSprite2D(baseBeard, baseHeadSE.info, `${beardKey}:${hairCol}:${preset}`, expr, talkStep, false, lightMode)
+        : baseBeard;
+      drawPart(ctx, beardSp, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot, flipH);
+    }
+
+    if (look.cosmetic === "scarf") {
+      const scarfSE = getTintedSprite2D("body", "scarf_SE", null, null, null, null, envBright, lightMode);
+      drawPart(ctx, scarfSE, neckSock.x, neckSock.y + 2.2, 0.148 * torsoWidthMul / bScale, 0.148, torsoRot + lagRot * 0.24, flipT);
+    }
+
+    const gls = look.glasses || "none";
+    if (gls !== "none") {
+      const glassSp = getTintedSprite2D("heads", `glasses_${gls}_SE`, null, null, null, null, envBright, lightMode);
+      drawPart(ctx, glassSp, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot, flipH);
+    }
+
+    if (style !== "bald") {
+      const hairFront = getTintedSprite2D("hair", `hair_${style}_front_SE`, "hair", hairCol, null, null, envBright, lightMode);
+      if (hairFront) {
+        if (look.cosmetic === "hat") {
+          ctx.save();
+          ctx.translate(headAnchor.x, headAnchor.y);
+          if (Math.abs(headRot) > 1e-4) ctx.rotate(headRot);
+          ctx.scale(flipH ? -headScaleXY[0] : headScaleXY[0], headScaleXY[1]);
+          ctx.beginPath();
+          ctx.rect(-200, -110, 400, 320);
+          ctx.clip();
+          ctx.drawImage(hairFront.canvas, -hairFront.info.p[0], -hairFront.info.p[1]);
+          ctx.restore();
+        } else {
+          drawPart(ctx, hairFront, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot, flipH);
+        }
+      }
+    }
+
+    if (look.cosmetic === "hat") {
+      const hatSE = getTintedSprite2D("heads", "hat_wayfarer_SE", null, null, null, null, envBright, lightMode);
+      drawPart(ctx, hatSE, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot, flipH);
+    }
+  }
+
+  // Layer 18: Earned Pet Glowmoth Companion
+  if (look.cosmetic === "glowmoth") {
+    const t = rig.time || 0;
+    const mx = headAnchor.x + (flipH ? -17.5 : 17.5) + Math.sin(t * 2.4) * 2.2;
+    const my = headAnchor.y - 14.5 + Math.cos(t * 3.8) * 1.8;
+    const wing = 0.55 + 0.45 * Math.abs(Math.sin(t * 14.0));
+    ctx.save();
+    ctx.translate(mx, my);
+    const glow = ctx.createRadialGradient(0, 0, 0.5, 0, 0, 9.5);
+    glow.addColorStop(0, "rgba(255, 232, 152, 0.58)");
+    glow.addColorStop(1, "rgba(255, 210, 110, 0.0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, 9.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#f7dfa0";
+    ctx.strokeStyle = "#5c422c";
+    ctx.lineWidth = 0.65;
+    ctx.beginPath();
+    ctx.ellipse(-2.6 * wing, -1.2, 3.4 * wing, 2.1, -0.35, 0, Math.PI * 2);
+    ctx.ellipse(2.6 * wing, -1.2, 3.4 * wing, 2.1, 0.35, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#6e5138";
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 1.1, 2.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Layer 19: Held Tools & Objects (`broom` locked directly through both rendered hands to the floor!)
+  if (rig.broom && (pose.drawTool === "broom" || rig.act === "sweep")) {
+    const broomSp = getTintedSprite2D("body", "prop_broom", null, null, null, null, envBright, lightMode);
+    if (broomSp) {
+      const topW = farArm.wrist.y <= nearArm.wrist.y ? farArm.wrist : nearArm.wrist;
+      const lowW = farArm.wrist.y <= nearArm.wrist.y ? nearArm.wrist : farArm.wrist;
+      const dyHands = Math.max(6.0, lowW.y - topW.y);
+      const tFloor = clamp((0.8 - topW.y) / dyHands, 1.55, 3.4);
+      const floorPt = {
+        x: topW.x + (lowW.x - topW.x) * tFloor,
+        y: topW.y + (lowW.y - topW.y) * tFloor,
+      };
+      drawBone(ctx, broomSp, topW, floorPt, 0.25, !flipT, 0.72, [18.0, 56.0], [46.0, 188.0]);
+    }
+  } else if (rig.heldProp) {
+    const propSp = getTintedSprite2D("body", `prop_${rig.heldProp.kind}`, null, null, null, null, envBright, lightMode);
+    const propPos = rig.heldProp.kind === "amberfruit"
+      ? { x: workHand.x + (flipT ? 1.8 : -1.8), y: workHand.y - 2.2 }
+      : rig.heldProp.kind === "crate"
+        ? { x: (farArm.wrist.x + nearArm.wrist.x) * 0.5, y: (farArm.wrist.y + nearArm.wrist.y) * 0.5 - 1.5 }
+        : { x: workHand.x + (flipT ? 2.4 : -2.4), y: workHand.y + 1.0 };
+    drawPart(ctx, propSp, propPos.x, propPos.y, 0.158, 0.158, 0, !flipT && rig.heldProp.kind === "scraper");
+  }
+
+  // Layer 20: Near-Side Arm & Hand (gripping over broom handle / crate!)
+  renderArm(nearArm, false);
+
+  ctx.restore();
+  return [workHand.x, workHand.y];
+}

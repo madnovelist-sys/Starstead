@@ -36,7 +36,7 @@ from outfits import GATHER, Hat, Scarf, riding_shafts  # noqa: E402
 B = Profile("male", MALE_MARKS)      # the body being exported; main() sets it from the build
 SCALE = 41.0       # game units per metre: puts the eyes where the classic figure's are (him)
 HAIR_POINTS = 3000                   # each hairstyle is thinned to about this many vertices,
-HAIR_POINTS_FOR = {"Hair_curly": 6000, "Hair_coils": 6000}    # but curls lose their shape at that
+HAIR_POINTS_FOR = {"Hair_curly": 6000, "Hair_long-curly": 6000, "Hair_coils": 6000}    # but curls lose their shape at that
 SHOULDER_SHIFT = 0.028               # metres each shoulder moves out at the slider's top
 HIP_SHIFT = 0.024                    # metres each hip moves out at the slider's top
 
@@ -240,7 +240,8 @@ def copy_nearest(src, dst):
 def foot_weights(obj, arm):
     """A boot piece's weights: the foot's at the sole, easing to the shin's above the ankle, so
     a boot's shaft stays inside the trouser leg when the foot stays flat and the shin leans."""
-    side = "L" if (obj.matrix_world @ obj.data.vertices[0].co).x > 0 else "R"
+    # These pieces are named for the leg they belong to, even if a vertex crosses the centre.
+    side = obj.name.split()[1]
     ankle = arm.data.bones[f"Foot_{side}"].head_local.z
     ws = []
     for v in obj.data.vertices:

@@ -180,6 +180,7 @@ const HAIR = {
   "side-part":[2.9, 0.85, 0.4, 0, 0],
   cropped:    [3.05, 0.32, 0.2, 0, 0],
   curly:      [2.75, 1.4, 0.75, 0.42, 0],
+  "long-curly":[2.72, 1.45, 0.72, 0.44, 0],
   coils:      [2.65, 2.7, 1.05, 0.36, 0],
   wavy:       [2.8, 0.95, 0.7, 0, 0],
   long:       [2.8, 0.75, 0.55, 0, 0],
@@ -305,6 +306,16 @@ function styleHair(group, style) {
       const v = 0.75 + hash(i, 7, 4) * 0.3;
       hairMass(group, Math.cos(a) * r, (i < 4 ? 5.8 : 4.5) + hash(i, 2, 4) * 0.6, Math.sin(a) * r * 0.9 - 0.4, v * 1.2, v, v * 1.15, 0, 0, 0, 0.94 + hash(i, 3, 4) * 0.12);
     }
+  } else if (style === "long-curly") {
+    for (let i = 0; i < 10; i++) {
+      const a = i * 2.45, r = i < 4 ? 1.85 : 3.55;
+      const v = 0.78 + hash(i, 5, 4) * 0.28;
+      hairMass(group, Math.cos(a) * r, (i < 4 ? 5.8 : 4.4) + hash(i, 2, 4) * 0.5, Math.sin(a) * r * 0.88 - 0.4, v * 1.18, v, v * 1.12, 0, 0, 0, 0.95 + hash(i, 3, 4) * 0.1);
+    }
+    for (const side of [-1, 1]) {
+      group.add(hairSweep([[side * 1.4, 5.2, 2.1], [side * 3.5, 3.6, 1.7], [side * 3.9, 0.2, 1.1], [side * 3.5, -3.6, 0.9], [side * 3.7, -6.8, 0.5]], 1.28, 1.22, 1.02, true));
+    }
+    hairMass(group, 0, -2.0, -2.6, 4.5, 7.2, 2.9, 0.14, 0, 0, 0.93);
   } else if (style === "wavy") {
     // chin-length waves, parted at the side
     for (const side of [-1, 1]) {

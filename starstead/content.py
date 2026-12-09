@@ -255,19 +255,26 @@ COSMETICS = [
 
 APPEARANCE_OPTIONS = {
     "gender": ["male", "female"],
+    "face_preset": ["classic", "angular", "soft", "broad"],
     "skin": ["#f3d3b5", "#e0b08a", "#c38a62", "#94613f", "#6b4330"],
     "hair": ["#2b211c", "#5a3a26", "#9c5945", "#c9a063", "#e8dcc2", "#3d4e6b"],
-    "style": ["short", "long", "curly", "bun", "cropped", "braid", "side-part", "tied-back", "coils", "wavy", "undercut", "shaved", "bald"],
+    "style": ["short", "long", "curly", "long-curly", "bun", "cropped", "braid", "side-part", "tied-back", "coils", "wavy", "undercut", "shaved", "bald"],
     # eye colours: brown, dark brown, hazel, green, blue, grey
     "iris": ["#6a4a30", "#3e2a1e", "#8b6b3a", "#5f7b46", "#4c7896", "#7a8388"],
     "brows": ["soft", "straight", "arched", "angled", "bushy", "fine"],
+    "expression": ["calm", "warm", "bright", "focused", "wry"],
+    "stance": ["relaxed", "confident", "easygoing", "attentive"],
     # her makeup, each part chosen on its own
     "eyeshadow": ["none", "rose", "copper", "plum", "smoky"],
     "eyeliner": ["none", "fine", "bold", "winged"],
     "blush": ["none", "rose", "peach", "berry"],
     "lipstick": ["none", "rose", "coral", "berry", "red"],
-    "facial_hair": ["none", "stubble", "mustache", "goatee", "short-beard"],
-    "jacket": ["#c9764a", "#4f7f86", "#6f8f5c", "#8a6aa8", "#c99a3e", "#b5545a"],
+    "facial_hair": ["none", "stubble", "mustache", "goatee", "short-beard", "full-beard"],
+    "glasses": ["none", "round", "horn", "halfrim"],
+    "freckles": ["none", "cheeks", "sunkissed"],
+    "scar": ["none", "brow", "cheek", "chin", "bridge"],
+    "lines": ["none", "laugh", "seasoned"],
+    "jacket": ["#c9764a", "#4f7f86", "#6f8f5c", "#8a6aa8", "#c99a3e", "#b5545a", "#384c63", "#8c7a5b"],
     "top": ["field-jacket", "work-vest", "overshirt"],
     "trousers": ["work", "patched", "trail"],
     "boots": ["lace-up", "riding"],
@@ -287,9 +294,9 @@ LEGACY_MAKEUP = {
     "berry": {"eyeshadow": "plum", "eyeliner": "fine", "blush": "berry", "lipstick": "berry"},
     "smoky": {"eyeshadow": "smoky", "eyeliner": "bold", "blush": "rose", "lipstick": "rose"},
 }
-DEFAULT_APPEARANCE = {"gender": "male", "skin": "#e0b08a", "hair": "#5a3a26", "style": "short", "iris": "#6a4a30",
-                      "brows": "soft", "eyeshadow": "none", "eyeliner": "none", "blush": "none", "lipstick": "none",
-                      "facial_hair": "none", "jacket": "#c9764a",
+DEFAULT_APPEARANCE = {"gender": "male", "face_preset": "classic", "skin": "#e0b08a", "hair": "#5a3a26", "style": "short", "iris": "#6a4a30",
+                      "brows": "soft", "expression": "calm", "stance": "relaxed", "eyeshadow": "none", "eyeliner": "none", "blush": "none", "lipstick": "none",
+                      "facial_hair": "none", "glasses": "none", "freckles": "none", "scar": "none", "lines": "none", "jacket": "#c9764a",
                       "top": "field-jacket", "trousers": "work", "boots": "lace-up", "cosmetic": "",
                       **dict.fromkeys(APPEARANCE_SLIDERS, 50)}
 

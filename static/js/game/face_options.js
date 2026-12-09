@@ -11,7 +11,7 @@ const LEGACY_MAKEUP = {
   berry: { eyeshadow: "plum", eyeliner: "fine", blush: "berry", lipstick: "berry" },
   smoky: { eyeshadow: "smoky", eyeliner: "bold", blush: "rose", lipstick: "rose" },
 };
-const BEARDS = new Map([["stubble", 1], ["mustache", 2], ["goatee", 3], ["short-beard", 4]]);
+const BEARDS = new Map([["stubble", 1], ["mustache", 2], ["goatee", 3], ["short-beard", 4], ["full-beard", 5]]);
 
 /** What the face paint draws for a look: her makeup ({ shadow, liner, blush, lip }: colours, and
  * the eyeliner's weight, 1 fine, 2 bold, 3 winged) or his facial hair ({ beard, hair }), or null

@@ -156,3 +156,95 @@ class AvatarAppearanceTests(unittest.TestCase):
         st.__dict__["_players"] = {}
         entered = self.h.act("Pete", "play_start")["enter"]["player"]["appearance"]
         self.assertEqual([entered[k] for k in ("style", "iris", "brows", "nose_width")], ["bald", "#4c7896", "arched", 20])
+
+    def test_long_curly_hairstyle_is_offered_alongside_short_curly_and_reaches_other_players(self):
+        options = self.h.state("Pete")["appearanceOptions"]["style"]
+        self.assertIn("curly", options)
+        self.assertIn("long-curly", options)
+        self.h.add("Ada")
+        self.h.act("Ada", "appearance", gender="female", style="long-curly")
+        self.h.st.__dict__["_players"] = {}
+        self.h.act("Ada", "play_start")
+        live = self.h.act("Pete", "play_start")["enter"]["live"]["others"][0]["appearance"]
+        self.assertEqual((live["gender"], live["style"]), ("female", "long-curly"))
+
+    def test_expression_and_stance_are_saved_defaulted_and_shared(self):
+        st = self.h.st
+        with st.tx():
+            player = W.player(st, self.member)
+            player["appearance"].pop("expression", None)
+            player["appearance"].pop("stance", None)
+            W.save_player(st, self.member, player)
+        st.__dict__["_players"] = {}
+        state = self.h.state("Pete")
+        self.assertEqual(state["appearanceOptions"]["expression"], ["calm", "warm", "bright", "focused", "wry"])
+        self.assertEqual(state["appearanceOptions"]["stance"], ["relaxed", "confident", "easygoing", "attentive"])
+        look = state["me"]["player"]["appearance"]
+        self.assertEqual((look["expression"], look["stance"]), ("calm", "relaxed"))
+        self.h.add("Ada")
+        self.h.act("Ada", "appearance", gender="female", expression="wry", stance="confident")
+        self.h.act("Ada", "appearance", expression="scowling", stance="slouching")  # invalid choices ignored
+        st.__dict__["_players"] = {}
+        self.h.act("Ada", "play_start")
+        live = self.h.act("Pete", "play_start")["enter"]["live"]["others"][0]["appearance"]
+        self.assertEqual((live["expression"], live["stance"]), ("wry", "confident"))
+
+    def test_full_beard_glasses_freckles_lines_and_new_jacket_swatches_save_and_sync(self):
+        st = self.h.st
+        with st.tx():
+            player = W.player(st, self.member)
+            for k in ("glasses", "freckles", "lines"):
+                player["appearance"].pop(k, None)
+            W.save_player(st, self.member, player)
+        st.__dict__["_players"] = {}
+        state = self.h.state("Pete")
+        opts = state["appearanceOptions"]
+        self.assertIn("full-beard", opts["facial_hair"])
+        self.assertEqual(opts["glasses"], ["none", "round", "horn", "halfrim"])
+        self.assertEqual(opts["freckles"], ["none", "cheeks", "sunkissed"])
+        self.assertEqual(opts["lines"], ["none", "laugh", "seasoned"])
+        self.assertIn("#384c63", opts["jacket"])
+        self.assertIn("#8c7a5b", opts["jacket"])
+        look = state["me"]["player"]["appearance"]
+        self.assertEqual((look["glasses"], look["freckles"], look["lines"]), ("none", "none", "none"))
+
+        self.h.add("Ada")
+        wanted = dict(gender="male", facial_hair="full-beard", glasses="horn", freckles="sunkissed", lines="seasoned", jacket="#384c63")
+        self.h.act("Pete", "appearance", **wanted)
+        self.h.act("Pete", "appearance", glasses="monocle", freckles="polka", lines="ancient")  # invalid: ignored
+        st.__dict__["_players"] = {}
+        self.h.act("Pete", "play_start")
+        live = self.h.act("Ada", "play_start")["enter"]["live"]["others"][0]["appearance"]
+        self.assertEqual({k: live[k] for k in wanted}, wanted)
+
+    def test_face_presets_scars_and_colonist2d_atlases(self):
+        from pathlib import Path
+        st = self.h.st
+        with st.tx():
+            player = W.player(st, self.member)
+            player["appearance"].pop("face_preset", None)
+            player["appearance"].pop("scar", None)
+            W.save_player(st, self.member, player)
+        st.__dict__["_players"] = {}
+        state = self.h.state("Pete")
+        opts = state["appearanceOptions"]
+        self.assertEqual(opts["face_preset"], ["classic", "angular", "soft", "broad"])
+        self.assertEqual(opts["scar"], ["none", "brow", "cheek", "chin", "bridge"])
+        look = state["me"]["player"]["appearance"]
+        self.assertEqual((look["face_preset"], look["scar"]), ("classic", "none"))
+
+        self.h.add("Ada")
+        self.h.act("Ada", "appearance", gender="female", face_preset="angular", scar="brow")
+        self.h.act("Ada", "appearance", face_preset="cartoon", scar="laser")  # invalid: ignored
+        st.__dict__["_players"] = {}
+        self.h.act("Ada", "play_start")
+        live = self.h.act("Pete", "play_start")["enter"]["live"]["others"][0]["appearance"]
+        self.assertEqual((live["face_preset"], live["scar"]), ("angular", "brow"))
+
+        art_dir = Path(__file__).resolve().parent.parent / "static" / "art" / "colonist2d"
+        for fname in ("heads-atlas.png", "hair-atlas.png", "body-atlas.png"):
+            fpath = art_dir / fname
+            self.assertTrue(fpath.is_file(), f"Missing {fname}")
+            data = fpath.read_bytes()
+            self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"), f"Invalid PNG header in {fname}")
+            self.assertGreater(len(data), 100_000, f"Unexpectedly small atlas {fname}")

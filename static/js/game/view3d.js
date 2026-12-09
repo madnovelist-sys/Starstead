@@ -53,7 +53,7 @@ function waterTexture() {
   return t;
 }
 
-const COLONIST_3D = true;
+const COLONIST_3D = false;
 const shown = (o) => { for (let x = o; x; x = x.parent) if (!x.visible) return false; return true; };
 
 export class View3D {
@@ -784,13 +784,15 @@ export class View3D {
     const yaw = P.root.rotation.y, goal = data.yaw ?? yaw;
     const diff = Math.atan2(Math.sin(goal - yaw), Math.cos(goal - yaw));
     P.root.rotation.y = yaw + diff * 0.25;
+    const wantTurn = data.moving ? Math.max(-2.6, Math.min(2.6, diff * 2.4)) : 0;
+    P.turnRate = (P.turnRate || 0) + (wantTurn - (P.turnRate || 0)) * 0.22;
     let reach = null;
     if (data.act === "scrub" && data.reach) {
       P.root.updateMatrixWorld();
       reach = P.root.worldToLocal(new THREE.Vector3(data.reach.x, data.reach.h, data.reach.y));
     }
     const longReach = !!(reach && Math.hypot(reach.x - 10, reach.y - 50, reach.z) > 22);
-    P.animate({ moving: data.moving, phase: data.phase, act: data.act, time: data.time, reach, longReach, slow: data.slow !== false });
+    P.animate({ moving: data.moving, phase: data.phase, act: data.act, time: data.time, reach, longReach, slow: data.slow !== false, turnRate: P.turnRate });
     if (longReach) {
       if (!P.pole) { P.pole = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.8, 1, 6), M.mat("#9b7650")); P.pole.castShadow = true; this.scene.add(P.pole); }
       if (P.poleTool !== data.tool) {

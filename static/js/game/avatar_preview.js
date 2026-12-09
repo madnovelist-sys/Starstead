@@ -1,118 +1,364 @@
-// The player figure used for both the rotatable Me preview and the little painted portraits.
-import * as THREE from "../vendor/three.min.js";
-import { InkPass } from "./ink.js";
-import { EYE_Y, makeColonist, onDrawnColonistReady } from "./drawn_colonist.js";
+// High-DPI 2D Illustrated Studio Preview & Portrait Painter for Starstead (Alpha 54).
+// Uses the exact same gameplay `drawColonist` renderer and shared illustrated raster atlases,
+// supporting Full-Body & High-Res Portrait framing, 4-direction SE/SW/NW/NE rotation,
+// all 14 animations, 10 live facial expressions, and 4 environmental lighting modes.
 
-const PAPER = "#efe6d2";
+import { colonistAssetsReady, drawColonist, loadColonistAssets2D, onColonistAssetsReady } from "./colonist.js";
 
-/** The linear colour that comes out of the finishing pass as `hex` (it tone-maps everything). */
-function backdropFor(hex, exposure) {
-  const aces = (x) => Math.min(1, Math.max(0, (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)));
-  const target = new THREE.Color(hex);                  // linear already (three converts sRGB hex input)
-  const solve = (y) => { let lo = 0, hi = 4; for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (aces(m * exposure) < y) lo = m; else hi = m; } return lo; };
-  return new THREE.Color(solve(target.r), solve(target.g), solve(target.b));
+const TAU = Math.PI * 2;
+
+export const PREVIEW_ANIMATIONS = [
+  ["idle",         "Idle · Breathing"],
+  ["weight-shift", "Weight shift"],
+  ["look-around",  "Look around"],
+  ["walk",         "Walk (8-phase)"],
+  ["run",          "Shift-Run"],
+  ["sweep",        "Sweep · Broom"],
+  ["carry",        "Carry crate"],
+  ["sit",          "Sit"],
+  ["crouch",       "Crouch"],
+  ["pickup",       "Pick up"],
+  ["offer",        "Offer amberfruit"],
+  ["craft",        "Craft at bench"],
+  ["machinery",    "Operate pump"],
+  ["open-door",    "Open door"],
+];
+
+export const PREVIEW_EXPRESSIONS = [
+  ["",         "Saved expression"],
+  ["calm",     "Calm / Relaxed"],
+  ["warm",     "Smiling"],
+  ["bright",   "Laughter"],
+  ["focused",  "Concentration"],
+  ["wry",      "Wry smirk"],
+  ["concern",  "Concern"],
+  ["surprise", "Surprise"],
+  ["frown",    "Frowning"],
+  ["anger",    "Anger"],
+  ["talking",  "Talking"],
+];
+
+export const PREVIEW_LIGHTING = [
+  ["daylight", "Daylight"],
+  ["golden",   "Golden"],
+  ["twilight", "Twilight"],
+  ["lantern",  "Lantern"],
+];
+
+let grainPatternCanvas = null;
+
+function ensurePaperGrain() {
+  if (grainPatternCanvas || typeof document === "undefined") return grainPatternCanvas;
+  const c = document.createElement("canvas");
+  c.width = 96;
+  c.height = 96;
+  const g = c.getContext("2d");
+  if (!g) return null;
+  const img = g.createImageData(96, 96);
+  const d = img.data;
+  let seed = 1337;
+  for (let i = 0; i < d.length; i += 4) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const v = (seed >>> 24) & 0xff;
+    const warm = v > 128;
+    d[i]     = warm ? 255 : 92;
+    d[i + 1] = warm ? 248 : 70;
+    d[i + 2] = warm ? 232 : 54;
+    d[i + 3] = warm ? ((v - 128) >> 3) : ((128 - v) >> 3);
+  }
+  g.putImageData(img, 0, 0);
+  grainPatternCanvas = c;
+  return c;
 }
 
-class Stage {
-  constructor(w, h) {
-    this.canvas = document.createElement("canvas");
-    this.w = w; this.h = h;
-    const r = (this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: false, preserveDrawingBuffer: true }));
-    this.dpr = Math.min(2, window.devicePixelRatio || 1);
-    r.setPixelRatio(1);
-    r.setSize(w * this.dpr, h * this.dpr, false);
-    r.shadowMap.enabled = true;
-    r.shadowMap.type = THREE.PCFShadowMap;
-    r.toneMapping = THREE.NoToneMapping;
-    this.scene = new THREE.Scene();
-    this.ink = new InkPass(r);
-    this.ink.setSize(w * this.dpr, h * this.dpr, 4);
-    const U = this.ink.mat.uniforms;
-    U.inkFadeNear.value = 1e5; U.inkFadeFar.value = 2e5;
-    U.exposure.value = 1.02;
-    U.inkAmt.value = 0.83;
-    U.foldAmt.value = 0.49;
-    U.wobbleAmt.value = 0.35;
-    U.paperAmt.value = 0.19;
-    U.ink.value.set("#3b251e");
-    this.paper = backdropFor(PAPER, U.exposure.value);
-    this.bustPaper = backdropFor("#4a2a1c", U.exposure.value);
-    this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 1200);
-    const hemi = new THREE.HemisphereLight("#f1decf", "#a38b82", 0.78);
-    const sun = new THREE.DirectionalLight("#ffebd4", 2.1);
-    sun.position.set(-119, 127, 78); sun.target.position.y = 57; sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 90, bottom: -20, near: 10, far: 400 });
-    sun.shadow.bias = -0.00035; sun.shadow.normalBias = 0.26; sun.shadow.radius = 2;
-    this.scene.add(hemi, sun, sun.target);
-    const floor = new THREE.Mesh(new THREE.CircleGeometry(40, 40), new THREE.ShadowMaterial({ opacity: 0.22 }));
-    floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true;
-    this.scene.add(floor);
-    this.human = makeColonist({});
-    this.scene.add(this.human.root);
+const BACKDROP_THEMES = {
+  daylight: {
+    face: ["#f7efe0", "#eadec9", "#cfc0a8"],
+    body: ["#f8f2e4", "#ebe4d2", "#d2d4c4"],
+    tileTop: ["rgba(248, 241, 224, 0.74)", "rgba(205, 198, 178, 0.54)"],
+    tileLip: "rgba(132, 122, 102, 0.22)",
+    tileRim: "rgba(92, 71, 56, 0.28)",
+    tick: "rgba(182, 118, 68, 0.56)",
+    shadow: ["rgba(62, 44, 32, 0.32)", "rgba(62, 44, 32, 0.14)", "rgba(62, 44, 32, 0.00)"],
+  },
+  golden: {
+    face: ["#fbe8cb", "#ecd0a6", "#c99f78"],
+    body: ["#fcebd0", "#edd3ac", "#c9a682"],
+    tileTop: ["rgba(253, 232, 196, 0.76)", "rgba(210, 172, 134, 0.56)"],
+    tileLip: "rgba(128, 86, 62, 0.26)",
+    tileRim: "rgba(116, 74, 48, 0.32)",
+    tick: "rgba(208, 112, 52, 0.65)",
+    shadow: ["rgba(74, 42, 36, 0.36)", "rgba(74, 42, 36, 0.16)", "rgba(74, 42, 36, 0.00)"],
+  },
+  twilight: {
+    face: ["#d8deec", "#b8c2da", "#8a96b6"],
+    body: ["#dce2ef", "#bdc6dc", "#8e9ab8"],
+    tileTop: ["rgba(212, 220, 238, 0.62)", "rgba(148, 160, 192, 0.48)"],
+    tileLip: "rgba(64, 74, 108, 0.28)",
+    tileRim: "rgba(64, 76, 112, 0.32)",
+    tick: "rgba(118, 152, 224, 0.68)",
+    shadow: ["rgba(34, 40, 68, 0.38)", "rgba(34, 40, 68, 0.17)", "rgba(34, 40, 68, 0.00)"],
+  },
+  lantern: {
+    face: ["#f4dfb8", "#caa87e", "#76686c"],
+    body: ["#f4e0ba", "#c8a982", "#756a70"],
+    tileTop: ["rgba(246, 218, 172, 0.68)", "rgba(162, 132, 108, 0.48)"],
+    tileLip: "rgba(58, 46, 54, 0.32)",
+    tileRim: "rgba(92, 68, 54, 0.34)",
+    tick: "rgba(234, 164, 76, 0.76)",
+    shadow: ["rgba(38, 28, 34, 0.42)", "rgba(38, 28, 34, 0.19)", "rgba(38, 28, 34, 0.00)"],
+  },
+};
+
+function paintStudioBackdrop(ctx, w, h, closeup, angleRad, lighting = "daylight") {
+  const theme = BACKDROP_THEMES[lighting] || BACKDROP_THEMES.daylight;
+  const stops = closeup ? theme.face : theme.body;
+
+  const bg = ctx.createRadialGradient(w * 0.44, h * (closeup ? 0.42 : 0.36), w * 0.06, w * 0.5, h * 0.52, h * 0.74);
+  bg.addColorStop(0.0, stops[0]);
+  bg.addColorStop(0.58, stops[1]);
+  bg.addColorStop(1.0, stops[2]);
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  const grain = ensurePaperGrain();
+  if (grain) {
+    const pat = ctx.createPattern(grain, "repeat");
+    if (pat) {
+      ctx.save();
+      ctx.globalAlpha = 0.34;
+      ctx.fillStyle = pat;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+    }
   }
 
-  /** frame: [centre height, height of view in world units, follow the head?]. A frame that
-   * follows the head moves with the figure's eyes, so a short or tall colonist's face (and a
-   * woman's, a little lower than a man's) stays in the picture. */
-  render(look, angle, frame) {
-    const H = this.human;
-    H.setLook(look || {});
-    H.setTool?.("hand");
-    H.root.rotation.y = angle;
-    H.animate({ moving: false, phase: 0, time: 0 });
-    const [at, span, head] = frame, aspect = this.w / this.h;
-    const cy = head ? at + (H.eyeY ?? EYE_Y) - EYE_Y : at;
-    const cam = this.camera;
-    cam.top = span / 2; cam.bottom = -span / 2; cam.left = -span / 2 * aspect; cam.right = span / 2 * aspect;
-    // a little above eye level, the way the valley sees you
-    const pitch = head ? 0.035 : 0.13;
-    cam.position.set(0, cy + Math.sin(pitch) * 400, Math.cos(pitch) * 400);
-    cam.lookAt(0, cy, 0);
-    cam.updateProjectionMatrix();
-    // line thresholds are in world units: scale them to how fine this view is
-    const uniforms = this.ink.mat.uniforms;
-    uniforms.depthScale.value = Math.max(0.045, span / (this.h * this.dpr) / 0.5);
-    uniforms.bust.value = head ? 1 : 0;
-    this.scene.background = head ? this.bustPaper : this.paper;
-    this.ink.render(this.scene, cam, 0);
+  if (!closeup) {
+    const cx = w * 0.5;
+    const cy = h * 0.865;
+    const rx = w * 0.34;
+    const ry = rx * 0.44;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    const corners = [0, 1, 2, 3].map((k) => {
+      const a = angleRad + Math.PI / 4 + k * (Math.PI / 2);
+      return [Math.sin(a) * rx, Math.cos(a) * ry];
+    });
+
+    ctx.fillStyle = theme.tileLip;
+    ctx.beginPath();
+    ctx.moveTo(corners[0][0], corners[0][1] + 6);
+    for (let k = 1; k < 4; k++) ctx.lineTo(corners[k][0], corners[k][1] + 6);
+    ctx.closePath();
+    ctx.fill();
+
+    const tileGrad = ctx.createLinearGradient(0, -ry, 0, ry);
+    tileGrad.addColorStop(0, theme.tileTop[0]);
+    tileGrad.addColorStop(1, theme.tileTop[1]);
+    ctx.fillStyle = tileGrad;
+    ctx.beginPath();
+    ctx.moveTo(corners[0][0], corners[0][1]);
+    for (let k = 1; k < 4; k++) ctx.lineTo(corners[k][0], corners[k][1]);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = theme.tileRim;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    const frontX = Math.sin(angleRad) * (rx * 0.74);
+    const frontY = Math.cos(angleRad) * (ry * 0.74);
+    ctx.fillStyle = theme.tick;
+    ctx.beginPath();
+    ctx.arc(frontX, frontY, 3.2, 0, TAU);
+    ctx.fill();
+
+    ctx.restore();
+  }
+}
+
+export function buildMotionPose(motion, angleRad, time, expressionOverride = "", lighting = "daylight", closeup = false) {
+  const base = {
+    angle: angleRad,
+    time,
+    closeup,
+    lighting: lighting || "daylight",
+    ...(expressionOverride ? { expressionOverride } : {}),
+  };
+  switch (motion) {
+    case "walk":
+      return { ...base, moving: true, slow: true, running: false, phase: (time * 4.6) % TAU };
+    case "run":
+      return { ...base, moving: true, slow: false, running: true, phase: (time * 7.8) % TAU };
+    case "sweep":
+      return { ...base, moving: false, act: "sweep", drawTool: "broom" };
+    case "weight-shift":
+    case "look-around":
+    case "sit":
+    case "crouch":
+    case "carry":
+    case "pickup":
+    case "offer":
+    case "craft":
+    case "machinery":
+    case "open-door":
+      return { ...base, moving: false, act: motion };
+    case "idle":
+    default:
+      return { ...base, moving: false };
   }
 }
 
 export class AvatarPreview {
   constructor() {
-    this.stage = new Stage(480, 640);
-    this.canvas = this.stage.canvas;
+    this.w = 480;
+    this.h = 640;
+    this.dpr = Math.min(2, (typeof window !== "undefined" && window.devicePixelRatio) || 1);
+    this.canvas = document.createElement("canvas");
+    this.canvas.width = Math.round(this.w * this.dpr);
+    this.canvas.height = Math.round(this.h * this.dpr);
     this.canvas.id = "figure";
     this.canvas.setAttribute("aria-label", "Avatar preview");
+    this.ctx = this.canvas.getContext("2d");
+    this.look = {};
+    this.angle = -45;
+    this.closeup = false;
+    this.motion = "idle";
+    this.expressionOverride = "";
+    this.lighting = "daylight";
+    this._raf = 0;
+    this._t0 = (typeof performance !== "undefined" ? performance.now() : Date.now()) * 0.001;
+
+    loadColonistAssets2D();
+    onColonistAssetsReady(() => {
+      const now = (typeof performance !== "undefined" ? performance.now() : Date.now()) * 0.001;
+      this._frame(Math.max(0.001, now - this._t0));
+    });
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && this.canvas.isConnected) this._ensureLoop();
+      });
+    }
   }
 
-  draw(look, angle, closeup) {
-    this.stage.render(look, angle * Math.PI / 180, closeup ? [62.9, 32, true] : [37, 92]);
+  setMotion(mode) {
+    this.motion = mode || "idle";
+    const now = (typeof performance !== "undefined" ? performance.now() : Date.now()) * 0.001;
+    this._frame(Math.max(0.001, now - this._t0));
+    this._ensureLoop();
+  }
+
+  _frame(time) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const { w, h, dpr } = this;
+    const angleRad = (this.angle ?? -45) * Math.PI / 180;
+    const look = this.look || {};
+    const heightScale = 1.0 + ((look.height ?? 50) - 50) * 0.0012;
+    const lightMode = this.lighting || "daylight";
+
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    paintStudioBackdrop(ctx, w, h, this.closeup, angleRad, lightMode);
+
+    const scale = this.closeup ? Math.min(w, h) / 36.0 : h / 158;
+    if (this.closeup) {
+      ctx.translate(w * 0.5, h * 0.545 + 109.8 * heightScale * scale);
+    } else {
+      ctx.translate(w * 0.5, h * 0.865);
+    }
+    ctx.scale(scale, scale);
+
+    if (!this.closeup) {
+      const theme = BACKDROP_THEMES[lightMode] || BACKDROP_THEMES.daylight;
+      const sh = ctx.createRadialGradient(0, 1.5, 1, 0, 1.5, 22);
+      sh.addColorStop(0.0, theme.shadow[0]);
+      sh.addColorStop(0.6, theme.shadow[1]);
+      sh.addColorStop(1.0, theme.shadow[2]);
+      ctx.save();
+      ctx.scale(1, 0.30);
+      ctx.fillStyle = sh;
+      ctx.beginPath();
+      ctx.arc(0, 4.5, 22, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    const pose = buildMotionPose(this.motion, angleRad, time, this.expressionOverride, lightMode, this.closeup);
+    drawColonist(ctx, look, pose);
+    ctx.restore();
+  }
+
+  _ensureLoop() {
+    if (this._raf || typeof requestAnimationFrame !== "function") return;
+    const step = () => {
+      this._raf = 0;
+      if (!this.canvas.isConnected || (typeof document !== "undefined" && document.hidden)) return;
+      const now = (typeof performance !== "undefined" ? performance.now() : Date.now()) * 0.001;
+      this._frame(Math.max(0.001, now - this._t0));
+      this._raf = requestAnimationFrame(step);
+    };
+    this._raf = requestAnimationFrame(step);
+  }
+
+  draw(look, angle, closeup, motion, expressionOverride, lighting) {
+    this.look = look || {};
+    this.angle = angle ?? -45;
+    this.closeup = !!closeup;
+    if (motion !== undefined) this.motion = motion || "idle";
+    if (expressionOverride !== undefined) this.expressionOverride = expressionOverride || "";
+    if (lighting !== undefined) this.lighting = lighting || "daylight";
+    const now = (typeof performance !== "undefined" ? performance.now() : Date.now()) * 0.001;
+    this._frame(Math.max(0.001, now - this._t0));
+    this._ensureLoop();
   }
 }
 
 // ------------------------------------------------------------------ portraits
-let PORTRAITS = null;
 const portraitCache = new Map();
-// portraits painted before the drawn colonist loaded show the classic figure: paint them again
-onDrawnColonistReady(() => portraitCache.clear());
+onColonistAssetsReady(() => {
+  portraitCache.clear();
+});
 
-/** Paint a head-and-shoulders portrait of `look` into a small canvas. Returns false without WebGL. */
+/** Paint a crisp high-resolution 2D head-and-shoulders portrait of `look` into a badge canvas. */
 export function paintPortrait(canvas, look) {
-  const key = JSON.stringify(look || {});
+  if (!canvas || typeof document === "undefined") return false;
+  const c = canvas.getContext("2d");
+  if (!c) return false;
+
+  const readyTag = colonistAssetsReady() ? "r1:" : "r0:";
+  const key = readyTag + JSON.stringify(look || {});
   let img = portraitCache.get(key);
   if (!img) {
-    try { PORTRAITS ||= new Stage(192, 192); }
-    catch { return false; }
-    PORTRAITS.render(look, -0.58, [62.6, 31, true]);
+    const size = 192;
     img = document.createElement("canvas");
-    img.width = img.height = 192;
-    img.getContext("2d").drawImage(PORTRAITS.canvas, 0, 0, 192, 192);
+    img.width = size;
+    img.height = size;
+    const g = img.getContext("2d");
+    if (!g) return false;
+
+    const bg = g.createRadialGradient(size * 0.45, size * 0.42, size * 0.08, size * 0.5, size * 0.5, size * 0.65);
+    bg.addColorStop(0.0, "#f6ede0");
+    bg.addColorStop(0.65, "#e6d8c0");
+    bg.addColorStop(1.0, "#c8b69c");
+    g.fillStyle = bg;
+    g.fillRect(0, 0, size, size);
+
+    const heightScale = 1.0 + (((look?.height) ?? 50) - 50) * 0.0012;
+    const scale = size / 35.0;
+    g.save();
+    g.translate(size * 0.5, size * 0.555 + 109.8 * heightScale * scale);
+    g.scale(scale, scale);
+    drawColonist(g, look || {}, { angle: -0.56, moving: false, time: 0, closeup: true });
+    g.restore();
+
     portraitCache.set(key, img);
-    if (portraitCache.size > 40) portraitCache.delete(portraitCache.keys().next().value);
+    if (portraitCache.size > 64) portraitCache.delete(portraitCache.keys().next().value);
   }
-  const c = canvas.getContext("2d");
+
   c.clearRect(0, 0, canvas.width, canvas.height);
   c.drawImage(img, 0, 0, canvas.width, canvas.height);
   return true;

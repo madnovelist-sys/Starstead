@@ -20,6 +20,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
+from mathutils.geometry import convex_hull_2d
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from body_profile import BROW_DROP, FOOT_SETS as _FOOT_SETS, MALE_MARKS, Profile, marks as base_marks, which_body  # noqa: E402
@@ -262,7 +263,7 @@ def relax_hands(body):
     me = body.data
     co = np.zeros(len(me.vertices) * 3)
     me.vertices.foreach_get("co", co)
-    co = hands.curl_fingers(me, co.reshape(-1, 3), hands.RELAXED, close=0.45)
+    co = hands.curl_fingers(me, co.reshape(-1, 3), hands.RELAXED, close=0.58, thumb_in=hands.RELAXED_THUMB_IN)
     me.vertices.foreach_set("co", co.ravel())
     me.update()
 
@@ -992,17 +993,12 @@ def boot(side, ankle, toe_y, heel_y):
         poly.use_smooth = True
     obj = bpy.data.objects.new(f"Boot {side}", me)
     bpy.context.scene.collection.objects.link(obj)
-    # the sole: the boot's outline where they meet, just proud of it all round, and thin (traced
-    # from the boot's widest point lower down, it stood out as a ledge under the rounded toe)
-    pts = np.array([(v.co.x, v.co.y) for v in me.vertices if v.co.z < SOLE + 0.004])
-    centre = pts.mean(axis=0)
-    angles = np.arctan2(pts[:, 1] - centre[1], pts[:, 0] - centre[0])
-    radii = np.linalg.norm(pts - centre, axis=1)
-    ring = []
-    for a in np.linspace(-math.pi, math.pi, 48, endpoint=False):
-        near = np.abs((angles - a + math.pi) % (2 * math.pi) - math.pi) < 0.12
-        r = radii[near].max() if near.any() else radii.mean()
-        ring.append((centre[0] + math.cos(a) * (r + SOLE_OUT), centre[1] + math.sin(a) * (r + SOLE_OUT)))
+    # A hull follows the footprint even where there are few samples at the thin sole seam.
+    # Build the sole just outside that footprint, so it doesn't jut past the leather.
+    footprint = [Vector((v.co.x, v.co.y)) for v in me.vertices if v.co.z < SOLE + 0.004]
+    hull = [footprint[i] for i in convex_hull_2d(footprint)]
+    centre = sum(hull, Vector((0, 0))) / len(hull)
+    ring = [p + (p - centre).normalized() * SOLE_OUT for p in hull]
     verts = [(x, y, 0.0) for x, y in ring] + [(x, y, SOLE) for x, y in ring]
     n = len(ring)
     faces = [tuple(range(n))[::-1], tuple(range(n, 2 * n))]

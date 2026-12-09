@@ -11,7 +11,7 @@ const GLB = {
   male: new URL("../static/art/colonist/colonist.glb", import.meta.url),
   female: new URL("../static/art/colonist/colonist-female.glb", import.meta.url),
 };
-const STYLES = ["short", "long", "curly", "bun", "cropped", "braid", "side-part", "tied-back", "coils", "wavy", "undercut", "shaved"];
+const STYLES = ["short", "long", "curly", "long-curly", "bun", "cropped", "braid", "side-part", "tied-back", "coils", "wavy", "undercut", "shaved"];
 const BROWS = ["straight", "arched", "angled", "bushy", "fine"];      // the usual soft arch is the brows as modelled
 // a look the drawn figure can't show (a cosmetic it hasn't got), so it keeps the classic figure:
 // the walking tests check both rigs
@@ -185,9 +185,10 @@ test("ear sliders move, taper and resize the ears on both painted bodies", async
     const P = makeDrawnColonist({ gender, style: "bald" });
     const skin = P.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.userData.part === "Skin");
     const pos = skin.geometry.attributes.position;
+    const earMorph = skin.geometry.morphAttributes.position[skin.morphTargetDictionary.ear_position];
     let tip = -1, rim = -1;
     for (let i = 0; i < pos.count; i++) {
-      if (pos.getX(i) < 4 || pos.getY(i) < P.eyeY - 2.7 || pos.getY(i) > P.eyeY + 1.3 || Math.abs(pos.getZ(i)) > 1.45) continue;
+      if (pos.getX(i) <= 0 || Math.hypot(earMorph.getX(i), earMorph.getY(i), earMorph.getZ(i)) < 0.22) continue;
       if (tip < 0 || pos.getY(i) > pos.getY(tip)) tip = i;
       if (rim < 0 || pos.getX(i) > pos.getX(rim)) rim = i;
     }
@@ -195,9 +196,9 @@ test("ear sliders move, taper and resize the ears on both painted bodies", async
       P.setLook({ gender, style: "bald", [key]: value });
       return skin.getVertexPosition(index, new Vector3());
     };
-    assert.ok(vertex(rim, "ear_position", 100).y - vertex(rim, "ear_position", 0).y > 0.60, `${gender} ear position`);
-    assert.ok(vertex(tip, "ear_shape", 100).y - vertex(tip, "ear_shape", 0).y > 0.23, `${gender} upper rim shape`);
-    assert.ok(vertex(rim, "ear_size", 100).x - vertex(rim, "ear_size", 0).x > 0.30, `${gender} ear size`);
+    assert.ok(vertex(rim, "ear_position", 100).y - vertex(rim, "ear_position", 0).y > 0.45, `${gender} ear position`);
+    assert.ok(vertex(tip, "ear_shape", 100).y - vertex(tip, "ear_shape", 0).y > 0.18, `${gender} upper rim shape`);
+    assert.ok(vertex(rim, "ear_size", 100).x - vertex(rim, "ear_size", 0).x > 0.20, `${gender} ear size`);
     P.dispose();
   }
 });
@@ -219,7 +220,7 @@ test("the posed skeleton follows the joints, so tools and the cleaning pole sit 
   P.dispose();
 });
 
-test("walking keeps the upper body centered over the hips on both avatar rigs", async () => {
+test("the careful walk leans the upper body slightly forward on both avatar rigs", async () => {
   for (const gender of ["male", "female"]) await loadModel(gender);
   for (const look of [{}, { gender: "female" }, CLASSIC_LOOK]) {
     const P = makeColonist(look);
@@ -232,8 +233,8 @@ test("walking keeps the upper body centered over the hips on both avatar rigs", 
     for (let i = 0; i < 32; i++) P.animate({ moving: true, phase: i * 0.19 });
     for (const phase of [0, Math.PI / 2, Math.PI, 3 * Math.PI / 2]) {
       P.animate({ moving: true, phase });
-      const setback = idle - aheadOfHips();
-      assert.ok(setback > 0.2 && setback < 0.85, `${P.kind} upper-body setback ${setback} at phase ${phase}`);
+      const lean = aheadOfHips() - idle;
+      assert.ok(lean > 0.2 && lean < 0.85, `${P.kind} forward lean ${lean} at phase ${phase}`);
     }
     for (let i = 0; i < 50; i++) P.animate({ moving: false });
     assert.ok(Math.abs(aheadOfHips() - idle) < 0.02, "stopping restores the resting pose");
@@ -288,7 +289,8 @@ test("the wrist follows the careful arm swing and holds still around a carried t
 test("a flat stance foot stays on the ground and in place as the avatar moves over it", async () => {
   for (const gender of ["male", "female"]) await loadModel(gender);
   const cases = [[{}, false, 9.5], [{ gender: "female", height: 100 }, false, 9.5],
-    [CLASSIC_LOOK, false, 9.5], [{ gender: "female", height: 0 }, true, 6.7]];
+    [CLASSIC_LOOK, false, 9.5], [{ gender: "female", height: 0 }, true, 6.7],
+    [{}, true, 6.7], [CLASSIC_LOOK, true, 6.7]];
   for (const [look, slow, distancePerRadian] of cases) {
     const P = makeColonist(look);
     const ankle = P.root.getObjectByName("Foot_R") || P.figure.ankles[0], point = new Vector3();
@@ -338,17 +340,24 @@ test("the careful walk rolls from a planted heel onto the toes on every rig", as
   }
 });
 
-test("the careful walk transfers weight toward the supporting boot", async () => {
-  await loadModel();
-  const P = makeColonist({});
-  for (let i = 0; i < 40; i++) P.animate({ moving: true, phase: 0 });
-  P.animate({ moving: true, phase: Math.PI / 2 });
-  assert.ok(P.body.position.x < -0.6, "weight should move toward the right boot in midstance");
-  P.animate({ moving: true, phase: 3 * Math.PI / 2 });
-  assert.ok(P.body.position.x > 0.6, "weight should move toward the left boot in midstance");
-  P.animate({ moving: true, slow: false, phase: Math.PI / 2 });
-  assert.equal(P.body.position.x, 0, "running uses its own stride");
-  P.dispose();
+test("the male careful walk shifts less at the hips while still transferring weight", async () => {
+  for (const gender of ["male", "female"]) await loadModel(gender);
+  for (const base of [{}, CLASSIC_LOOK]) {
+    const P = makeColonist(base);
+    for (const gender of ["male", "female"]) {
+      P.setLook({ ...base, gender });
+      for (let i = 0; i < 40; i++) P.animate({ moving: true, phase: 0 });
+      for (const [phase, side] of [[Math.PI / 2, -1], [3 * Math.PI / 2, 1]]) {
+        P.animate({ moving: true, phase });
+        const shift = side * P.body.position.x;
+        if (gender === "male") assert.ok(shift > 0.25 && shift < 0.55, `male weight transfer: ${shift}`);
+        else assert.ok(Math.abs(shift - 0.95) < 0.01, `female weight transfer: ${shift}`);
+      }
+      P.animate({ moving: true, slow: false, phase: Math.PI / 2 });
+      assert.equal(P.body.position.x, 0, "running uses its own stride");
+    }
+    P.dispose();
+  }
 });
 
 test("makeColonist dresses the drawn figure in every outfit, and keeps the classic one for a look it can't show", async () => {
@@ -442,6 +451,39 @@ test("patched trousers show their knee patches, and riding boots their shafts wi
   }
 });
 
+test("each sole follows its boot's footprint for both rigs", async () => {
+  for (const gender of ["male", "female"]) {
+    await loadModel(gender);
+    const P = makeDrawnColonist({ gender });
+    const parts = {};
+    P.root.getObjectByName("Boots").traverse((o) => {
+      if (o.isSkinnedMesh) parts[o.userData.part] = o;
+    });
+    const bounds = (mesh, foot, bottomOnly) => {
+      const { position, skinIndex } = mesh.geometry.attributes;
+      const joint = mesh.skeleton.bones.findIndex((bone) => bone.name === foot);
+      const box = new Box3(), vertex = new Vector3();
+      for (let i = 0; i < position.count; i++) {
+        if (skinIndex.getX(i) !== joint || (bottomOnly && position.getY(i) > 0.5)) continue;
+        box.expandByPoint(mesh.getVertexPosition(i, vertex));
+      }
+      assert.ok(!box.isEmpty(), `${gender} has a ${foot} footprint`);
+      return box;
+    };
+    for (const build of [0, 50, 100]) {
+      P.setLook({ gender, build, boots: "riding" });
+      for (const foot of ["Foot_L", "Foot_R"]) {
+        const upper = bounds(parts.Boots, foot, true), sole = bounds(parts.Sole, foot, false);
+        for (const axis of ["x", "z"]) {
+          const gap = Math.max(Math.abs(upper.min[axis] - sole.min[axis]), Math.abs(upper.max[axis] - sole.max[axis]));
+          assert.ok(gap < 0.32, `${gender} ${foot} sole differs from the upper by ${gap} on ${axis}`);
+        }
+      }
+    }
+    P.dispose();
+  }
+});
+
 test("the painted shading follows players when they switch to a saved cosmetic outfit", async () => {
   await loadModel();
   const look = { skin: "#bc835d" };
@@ -501,7 +543,7 @@ test("the drawn model's eyes, lids, cheeks and lips are measured for her makeup"
     const shader = { uniforms: {}, vertexShader: "#include <common>\n#include <begin_vertex>", fragmentShader: "#include <common>\n#include <color_fragment>" };
     paint.onBeforeCompile(shader);
     const [cx, cy, cz, r] = shader.uniforms.uEyeBall.value.toArray();
-    assert.ok(cx > 1 && cx < 2.6 && r > 0.8 && r < 1.6, `eye at ${cx}, radius ${r}`);
+    assert.ok(cx > 0.85 && cx < 2.2 && r > 0.68 && r < 1.4, `eye at ${cx}, radius ${r}`);
     const [from, step, inner] = shader.uniforms.uLidAz.value.toArray(), outer = shader.uniforms.uLidCorner.value.x;
     assert.ok(inner < -0.2 && outer > 0.7 && outer < 1.6, `the eye opens from ${inner} to ${outer} radians round its centre`);
     const up = shader.uniforms.uLidUp.value, low = shader.uniforms.uLidLow.value;
@@ -512,10 +554,10 @@ test("the drawn model's eyes, lids, cheeks and lips are measured for her makeup"
     // the lips: the mouth line below the cheek, the lower lip fuller than the upper, the upper
     // dipping a little at the middle (its bow), both narrowing to nothing at the corner
     const [halfWidth] = shader.uniforms.uLipSpan.value.toArray(), lips = shader.uniforms.uLip.value;
-    assert.ok(halfWidth > 0.8 && halfWidth < 2, `the mouth is ${2 * halfWidth} across`);
+    assert.ok(halfWidth > 0.62 && halfWidth < 1.8, `the mouth is ${2 * halfWidth} across`);
     const [line, above, below] = lips[0].toArray();
     assert.ok(line < cheek.y - 1, `the mouth at ${line}`);
-    assert.ok(above > 0.2 && above < 0.8 && below > above && below < 1.2, `the lips reach ${above} up and ${below} down`);
+    assert.ok(above > 0.14 && above < 0.7 && below > above && below < 1.0, `the lips reach ${above} up and ${below} down`);
     assert.ok(lips.every((l, i) => i === 0 || l.z <= lips[i - 1].z), "the lower lip narrows toward the corner");
     const peak = lips.reduce((best, l, i) => (l.y > lips[best].y ? i : best), 0);
     assert.ok(peak > 0 && peak < lips.length / 3, "the upper lip is fullest either side of its bow");
@@ -614,7 +656,7 @@ test("both body options ship with narrower eye openings", async () => {
       }
     }
     const size = opening.getSize(new Vector3());
-    assert.ok(size.x >= 1.3 && size.y >= 0.5 && size.y / size.x < limit, `${gender} eye opening: ${size.x} × ${size.y}`);
+    assert.ok(size.x >= 1.0 && size.y >= 0.38 && size.y / size.x < limit, `${gender} eye opening: ${size.x} × ${size.y}`);
     P.dispose();
   }
   material.dispose();
@@ -635,7 +677,7 @@ test("both painted faces show a smaller iris with a round pupil about half its w
     };
     const iris = capSize("Iris"), pupil = capSize("Pupil");
     const diameterRatio = pupil.x / iris.x;
-    assert.ok(iris.x > 0.84 && iris.x < maxIris, `${gender} iris width ${iris.x}`);
+    assert.ok(iris.x > 0.66 && iris.x < maxIris, `${gender} iris width ${iris.x}`);
     assert.ok(diameterRatio > 0.40 && diameterRatio < 0.61, `${gender} pupil-to-iris ratio ${diameterRatio}`);
     assert.ok(pupil.y / pupil.x > 0.78 && pupil.y / pupil.x < 1.23, `${gender} pupil width ${pupil.x}, height ${pupil.y}`);
     P.dispose();
@@ -645,7 +687,7 @@ test("both painted faces show a smaller iris with a round pupil about half its w
 test("both eyes show a strip of white on the nose side of the iris", async () => {
   const material = new MeshBasicMaterial({ side: DoubleSide });
   const ray = new Raycaster(undefined, new Vector3(0, 0, -1));
-  for (const [gender, minimumWhite] of [["male", 0.20], ["female", 0.27]]) {
+  for (const [gender, minimumWhite] of [["male", 0.15], ["female", 0.18]]) {
     await loadModel(gender);
     const P = makeDrawnColonist({ gender });
     const eyes = P.faceDetail.filter((o) => ["Sclera", "Iris", "Pupil"].includes(o.userData.part))
@@ -775,7 +817,7 @@ test("in the game the face is simplified, and the Me page keeps the modelled one
   let nose = -1, hand = -1;
   const p = near.attributes.position;
   for (let i = 0; i < p.count; i++) {
-    if (nose < 0 && p.getY(i) > 63.5 && p.getY(i) < 65 && p.getZ(i) > 6) nose = i;
+    if (nose < 0 && p.getY(i) > 66.0 && p.getY(i) < 67.6 && p.getZ(i) > 4.6) nose = i;
     if (hand < 0 && p.getY(i) < 40 && Math.abs(p.getX(i)) > 15) hand = i;
   }
   const dir = (g, i) => new Vector3().fromBufferAttribute(g.attributes.normal, i);
@@ -847,4 +889,671 @@ test("bald shows no hair; the eyes take their colour; the chosen brow shape and 
   P.setLook({ style: "short" });
   assert.ok(hair.some((m) => m.visible));
   P.dispose();
+});
+
+test("both adult colonists have grounded ~7-head proportions and natural unpainted lip warmth", async () => {
+  for (const gender of ["male", "female"]) {
+    await loadModel(gender);
+    const P = makeDrawnColonist({ gender });
+    const skin = P.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.userData.part === "Skin");
+    const pos = skin.geometry.attributes.position;
+    let crown = -Infinity, chin = Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      crown = Math.max(crown, y);
+      if (Math.abs(x) < 0.9 && z > 1.2 && y > P.eyeY - 9 && y < P.eyeY - 2) chin = Math.min(chin, y);
+    }
+    const headsTall = crown / (crown - chin);
+    assert.ok(headsTall > 6.85 && headsTall < 7.35, `${gender} is ${headsTall.toFixed(2)} heads tall`);
+    assert.ok(skin.inkGeometry && skin.inkGeometry !== skin.geometry, `${gender} uses close-up smoothed ink geometry`);
+    // Relaxed contrapposto idle stance: unlocked left knee and subtle torso turn
+    P.animate({ moving: false, phase: 0, time: 0 });
+    assert.ok(P.knees[1].rotation.x > 0.05 && P.knees[1].rotation.x > P.knees[0].rotation.x, "idle stance unlocks one knee");
+    P.dispose();
+  }
+});
+
+test("hairstyles use selective smoothed ink geometry, un-inked buzzed stubble, dedicated hair luster, and scarf clearance", async () => {
+  for (const gender of ["male", "female"]) {
+    await loadModel(gender);
+    const P = makeDrawnColonist({ gender, style: "undercut", cosmetic: "scarf" });
+    let hairMesh = null, stubbleMesh = null, browsMesh = null;
+    P.root.traverse((o) => {
+      if (!o.isMesh) return;
+      if (o.userData.part === "Hair" && o.visible) hairMesh = o;
+      if (o.userData.part === "Stubble" && o.visible) stubbleMesh = o;
+      if (o.userData.part === "Brows") browsMesh = o;
+    });
+    assert.ok(hairMesh && stubbleMesh && browsMesh, `${gender} undercut exposes Hair and Stubble`);
+    assert.equal(stubbleMesh.userData.noInk, true, "buzzed stubble never draws a dark cap outline");
+    assert.equal(hairMesh.userData.noInk, false, "hair keeps silhouette and major lock ink");
+    assert.ok(hairMesh.inkGeometry && hairMesh.inkGeometry !== hairMesh.geometry, "hair uses smoothed ink normals");
+    assert.notEqual(hairMesh.material.gradientMap, browsMesh.material.gradientMap, "hair has its own richer cel ramp");
+
+    for (const style of ["long", "long-curly", "braid", "tied-back", "wavy"]) {
+      P.setLook({ gender, style, cosmetic: "scarf" });
+      let scarfInfluence = null;
+      P.root.getObjectByName(`Hair_${style}`).traverse((o) => {
+        if (o.isMesh && o.userData.part === "Hair" && o.morphTargetDictionary?.scarf !== undefined) {
+          scarfInfluence = o.morphTargetInfluences[o.morphTargetDictionary.scarf];
+        }
+      });
+      assert.equal(scarfInfluence, 1, `${gender} ${style} lifts cleanly over the Starlight scarf`);
+    }
+    P.dispose();
+  }
+});
+
+test("long-curly cascades past the shoulders, coils stands distinct from short curly, and tied-back has a full 3D ponytail", async () => {
+  for (const gender of ["male", "female"]) {
+    await loadModel(gender);
+    const boundsFor = (style) => {
+      const P = makeDrawnColonist({ gender, style });
+      standing(P);
+      const box = new Box3();
+      const v = new Vector3();
+      P.root.getObjectByName(`Hair_${style}`).traverse((o) => {
+        if (!o.isMesh || o.userData.part !== "Hair") return;
+        const pos = o.geometry.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          if (o.isSkinnedMesh) o.getVertexPosition(i, v);
+          else v.fromBufferAttribute(pos, i);
+          v.applyMatrix4(o.matrixWorld);
+          box.expandByPoint(v);
+        }
+      });
+      P.dispose();
+      return box;
+    };
+
+    const curlyBox = boundsFor("curly");
+    const longCurlyBox = boundsFor("long-curly");
+    const coilsBox = boundsFor("coils");
+
+    assert.ok(curlyBox.min.y - longCurlyBox.min.y > 7.0, `${gender} long-curly drapes far lower than short curly`);
+    assert.ok(coilsBox.max.y - curlyBox.max.y > 0.95, `${gender} coils halo rises prouder than short curly`);
+    assert.ok((coilsBox.max.x - coilsBox.min.x) - (curlyBox.max.x - curlyBox.min.x) > 1.5, `${gender} coils has a fuller rounded cloud than curly`);
+
+    // Verify tied-back ponytail has true 3D depth in side view (not paper-thin 2D)
+    const P = makeDrawnColonist({ gender, style: "tied-back" });
+    standing(P);
+    let tailMinX = Infinity, tailMaxX = -Infinity, tailMinZ = Infinity, tailMaxZ = -Infinity;
+    const v = new Vector3();
+    P.root.getObjectByName("Hair_tied-back").traverse((o) => {
+      if (!o.isMesh || o.userData.part !== "Hair") return;
+      const pos = o.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        o.getVertexPosition(i, v).applyMatrix4(o.matrixWorld);
+        if (v.z < -2.5 && v.y < P.eyeY - 2.0 && v.y > P.eyeY - 7.5) {
+          tailMinX = Math.min(tailMinX, v.x); tailMaxX = Math.max(tailMaxX, v.x);
+          tailMinZ = Math.min(tailMinZ, v.z); tailMaxZ = Math.max(tailMaxZ, v.z);
+        }
+      }
+    });
+    const tailW = tailMaxX - tailMinX, tailD = tailMaxZ - tailMinZ;
+    assert.ok(tailD > 1.2 && tailD / tailW > 0.55, `${gender} tied-back ponytail is plump in 3D (depth ${tailD.toFixed(2)} vs width ${tailW.toFixed(2)})`);
+    P.dispose();
+
+    // Classic 3D fallback also builds long-curly cleanly
+    const C = makeColonist({ gender, style: "long-curly", cosmetic: "something-new" });
+    assert.equal(C.kind, "classic");
+    C.dispose();
+  }
+});
+
+test("forehead hairlines stay notch-free without extra crown height, long/wavy/long-curly hang strictly down the back, and the braid hangs straight with gravity", async () => {
+  for (const gender of ["male", "female"]) {
+    await loadModel(gender);
+
+    // 1. Long, wavy, and long-curly keep 100% of their hanging locks behind the shoulders (z < 0 below shoulder height)
+    for (const style of ["long", "wavy", "long-curly"]) {
+      const P = makeDrawnColonist({ gender, style });
+      standing(P);
+      const shoulderCutY = P.eyeY - 6.8;
+      const v = new Vector3();
+      let maxFrontZBelowShoulders = -Infinity;
+      P.root.getObjectByName(`Hair_${style}`).traverse((o) => {
+        if (!o.isMesh || o.userData.part !== "Hair") return;
+        const pos = o.geometry.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          o.getVertexPosition(i, v).applyMatrix4(o.matrixWorld);
+          if (v.y < shoulderCutY) maxFrontZBelowShoulders = Math.max(maxFrontZBelowShoulders, v.z);
+        }
+      });
+      assert.ok(maxFrontZBelowShoulders < 0.0, `${gender} ${style} hangs strictly down the back (max z=${maxFrontZBelowShoulders.toFixed(2)})`);
+      P.dispose();
+    }
+
+    // 2. Forehead hairline on Hair_long stays cleanly proud of forehead skin across x in [-1.5..+1.5] (zero notch!)
+    const PL = makeDrawnColonist({ gender, style: "long", height: 82, build: 100, shoulders: 58 });
+    standing(PL);
+    const skin = PL.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.userData.part === "Skin");
+    const hair = [];
+    PL.root.getObjectByName("Hair_long").traverse((o) => { if (o.isMesh && o.userData.part === "Hair") hair.push(o); });
+    const fhY = PL.eyeY + (gender === "female" ? 2.42 : 2.58);
+    const v = new Vector3();
+    for (const x0 of [-1.0, -0.5, 0.0, 0.5, 1.0]) {
+      let skinZ = -Infinity, hairZ = -Infinity;
+      const sp = skin.geometry.attributes.position;
+      for (let i = 0; i < sp.count; i++) {
+        skin.getVertexPosition(i, v);
+        if (Math.abs(v.x - x0) < 0.28 && Math.abs(v.y - fhY) < 0.30 && v.z > 2.0) skinZ = Math.max(skinZ, v.z);
+      }
+      for (const hm of hair) {
+        const hp = hm.geometry.attributes.position;
+        for (let i = 0; i < hp.count; i++) {
+          hm.getVertexPosition(i, v);
+          if (Math.abs(v.x - x0) < 0.28 && Math.abs(v.y - fhY) < 0.30 && v.z > 2.0) hairZ = Math.max(hairZ, v.z);
+        }
+      }
+      assert.ok(hairZ - skinZ > 0.06, `${gender} forehead hairline at x=${x0} clears skin by ${(hairZ - skinZ).toFixed(3)}`);
+    }
+    PL.dispose();
+
+    // 3. Braid hangs straight vertically with gravity below the upper-back apex (does not curve forward into the lower back)
+    const PB = makeDrawnColonist({ gender, style: "braid" });
+    standing(PB);
+    let midBackZ = 0, midN = 0, lowBackZ = 0, lowN = 0;
+    const apexY = PB.eyeY - (gender === "female" ? 8.2 : 10.0);
+    const tipY = PB.eyeY - (gender === "female" ? 13.0 : 12.2);
+    PB.root.getObjectByName("Hair_braid").traverse((o) => {
+      if (!o.isMesh || o.userData.part !== "Hair") return;
+      const pos = o.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        o.getVertexPosition(i, v).applyMatrix4(o.matrixWorld);
+        if (Math.abs(v.y - apexY) < 0.6) { midBackZ += v.z; midN++; }
+        if (Math.abs(v.y - tipY) < 0.6) { lowBackZ += v.z; lowN++; }
+      }
+    });
+    const driftForward = (lowBackZ / lowN) - (midBackZ / midN);
+    assert.ok(Math.abs(driftForward) < 0.35, `${gender} braid hangs straight with gravity (z drift ${driftForward.toFixed(2)})`);
+    PB.dispose();
+  }
+});
+
+test("living eyes blink cleanly, shift gaze on iris and pupil, and keep static time=0 open", async () => {
+  for (const gender of ["male", "female"]) {
+    await loadModel(gender);
+    const P = makeDrawnColonist({ gender });
+    const skin = P.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.userData.part === "Skin");
+    const iris = P.faceDetail.find((o) => o.userData.part === "Iris");
+    const sclera = P.faceDetail.find((o) => o.userData.part === "Sclera");
+    assert.equal(skin.morphTargetInfluences[skin.morphTargetDictionary.blink], 0);
+    assert.equal(iris.morphTargetInfluences[iris.morphTargetDictionary.gaze_x], 0);
+
+    // Explicit blink closes skin lids linearly and tucks eyeball cubically
+    P.animate({ moving: false, phase: 0, time: 0, blink: 0.5 });
+    assert.ok(Math.abs(skin.morphTargetInfluences[skin.morphTargetDictionary.blink] - 0.5) < 1e-6);
+    assert.ok(Math.abs(iris.morphTargetInfluences[iris.morphTargetDictionary.blink] - 0.125) < 1e-6);
+
+    // Gaze shifts iris horizontally while sclera has zero gaze displacement
+    P.animate({ moving: false, phase: 0, time: 0, blink: 0, gaze: [0, 0] });
+    P.root.updateMatrixWorld(true);
+    iris.skeleton?.update(); sclera.skeleton?.update();
+    const v0 = new Vector3(), v1 = new Vector3(), s0 = new Vector3(), s1 = new Vector3();
+    const idx = Array.from({ length: iris.geometry.attributes.position.count }, (_, i) => i)
+      .find((i) => iris.geometry.attributes.position.getX(i) > 0);
+    iris.getVertexPosition(idx, v0);
+    sclera.getVertexPosition(0, s0);
+    P.animate({ moving: false, phase: 0, time: 0, blink: 0, gaze: [0.65, -0.25] });
+    P.root.updateMatrixWorld(true);
+    iris.skeleton?.update(); sclera.skeleton?.update();
+    iris.getVertexPosition(idx, v1);
+    sclera.getVertexPosition(0, s1);
+    assert.ok(v1.x - v0.x > 0.025, `${gender} iris shifts +X on positive gaze_x (${(v1.x - v0.x).toFixed(4)})`);
+    assert.ok(s1.distanceTo(s0) < 1e-5, `${gender} sclera stays stationary during gaze shift`);
+    P.dispose();
+  }
+});
+
+test("expressions and reactive gameplay actions drive smile, focus, and wry smirk morphs", async () => {
+  for (const gender of ["male", "female"]) {
+    await loadModel(gender);
+    const P = makeDrawnColonist({ gender, expression: "bright" });
+    const skin = P.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.userData.part === "Skin");
+    const brows = P.faceDetail.find((o) => o.userData.part === "Brows");
+    assert.equal(skin.morphTargetInfluences[skin.morphTargetDictionary.expr_smile], 1);
+    assert.equal(brows.morphTargetInfluences[brows.morphTargetDictionary.expr_smile], 1);
+
+    P.setLook({ gender, expression: "wry" });
+    P.animate({ moving: false, phase: 0, time: 0 });
+    assert.ok(skin.morphTargetInfluences[skin.morphTargetDictionary.expr_smirk] > 0.9);
+
+    // Calm avatar reacts automatically with warm smile on wave/offer and focus on scrub/gather
+    P.setLook({ gender, expression: "calm" });
+    for (let step = 0; step < 25; step++) P.animate({ moving: false, phase: 0, time: 0.5 + step * 0.05, act: "wave" });
+    assert.ok(skin.morphTargetInfluences[skin.morphTargetDictionary.expr_smile] > 0.75, `${gender} smiles warmly when waving`);
+    for (let step = 0; step < 30; step++) P.animate({ moving: false, phase: 0, time: 2.0 + step * 0.05, act: "gather" });
+    assert.ok(skin.morphTargetInfluences[skin.morphTargetDictionary.expr_focus] > 0.60, `${gender} focuses when gathering`);
+    P.dispose();
+  }
+});
+
+test("all four idle stances pose distinctly and hand-on-hip rests cleanly at the outer hip across builds", async () => {
+  for (const gender of ["male", "female"]) {
+    await loadModel(gender);
+    const handX = {};
+    for (const stance of ["relaxed", "confident", "easygoing", "attentive"]) {
+      const P = makeDrawnColonist({ gender, stance });
+      standing(P);
+      let handR = null;
+      P.root.traverse((o) => { if (o.isBone && o.name === "Hand_R") handR = o; });
+      const wp = handR.getWorldPosition(new Vector3());
+      handX[stance] = { x: wp.x, y: wp.y, pelvisX: P.body.position.x };
+      P.dispose();
+    }
+    assert.ok(handX.confident.y > handX.relaxed.y + 3.8, `${gender} confident stance raises right hand onto hip`);
+    assert.ok(handX.easygoing.pelvisX > 0.3 && handX.relaxed.pelvisX < -0.1, `${gender} easygoing shifts weight opposite relaxed`);
+    assert.ok(Math.abs(handX.attentive.pelvisX) < 0.05, `${gender} attentive stands centered`);
+
+    // Verify Hand on hip widens outward automatically when build=100 & hips=100
+    const P50 = makeDrawnColonist({ gender, stance: "confident", build: 50, hips: 50 });
+    const P100 = makeDrawnColonist({ gender, stance: "confident", build: 100, hips: 100 });
+    standing(P50); standing(P100);
+    let h50 = null, h100 = null;
+    P50.root.traverse((o) => { if (o.isBone && o.name === "Hand_R") h50 = o; });
+    P100.root.traverse((o) => { if (o.isBone && o.name === "Hand_R") h100 = o; });
+    assert.ok(h100.getWorldPosition(new Vector3()).x < h50.getWorldPosition(new Vector3()).x - 0.8,
+      `${gender} hand-on-hip tracks outward with fuller build`);
+    P50.dispose(); P100.dispose();
+  }
+});
+
+test("smiles and smirks curve monotonically upward through the outer mouth corners without mid-lip sneer hooks", async () => {
+  for (const gender of ["male", "female"]) {
+    await loadModel(gender);
+    for (const expression of ["warm", "bright", "wry"]) {
+      const P = makeDrawnColonist({ gender, expression });
+      P.animate({ moving: false, phase: 0, time: 0 });
+      P.root.updateMatrixWorld(true);
+      const skin = P.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.userData.part === "Skin");
+      const lips = P.faceDetail.find((o) => o.userData.part === "Lips");
+      skin.skeleton?.update(); lips.skeleton?.update();
+
+      const lp = lips.geometry.attributes.position;
+      let mw = 0, mcY = 0;
+      for (let i = 0; i < lp.count; i++) { mw = Math.max(mw, Math.abs(lp.getX(i))); mcY += lp.getY(i) / lp.count; }
+
+      // Measure morphed vertical delta dy(x) from center (x=0) through mid-lip (0.55*mw), lip end (0.95*mw), and Body outer commissure (1.25*mw)
+      const v0 = new Vector3(), v1 = new Vector3();
+      const sp = skin.geometry.attributes.position;
+      const meanDeltaY = (xTarget, tol) => {
+        let sum = 0, n = 0;
+        for (let i = 0; i < sp.count; i++) {
+          const bx = sp.getX(i), by = sp.getY(i), bz = sp.getZ(i);
+          if (Math.abs(bx - xTarget) < tol && Math.abs(by - mcY) < 0.22 && bz > 3.8) {
+            v0.fromBufferAttribute(sp, i);
+            skin.getVertexPosition(i, v1);
+            // Compare pure morph vertical lift relative to neutral bind pose
+            sum += (v1.y - v0.y);
+            n++;
+          }
+        }
+        return sum / Math.max(1, n);
+      };
+      // Reset head/body pose offset by sampling neutral calm at same xTarget
+      const Pcalm = makeDrawnColonist({ gender, expression: "calm" });
+      Pcalm.animate({ moving: false, phase: 0, time: 0 });
+      Pcalm.root.updateMatrixWorld(true);
+      const skinCalm = Pcalm.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.userData.part === "Skin");
+      skinCalm.skeleton?.update();
+      const liftAt = (xTarget, tol = 0.11) => {
+        let sum = 0, n = 0;
+        for (let i = 0; i < sp.count; i++) {
+          const bx = sp.getX(i), by = sp.getY(i), bz = sp.getZ(i);
+          if (Math.abs(bx - xTarget) < tol && Math.abs(by - mcY) < 0.24 && bz > 3.8) {
+            skinCalm.getVertexPosition(i, v0);
+            skin.getVertexPosition(i, v1);
+            sum += (v1.y - v0.y);
+            n++;
+          }
+        }
+        assert.ok(n > 0, `${gender} has vertices at x=${xTarget.toFixed(2)}`);
+        return sum / n;
+      };
+
+      const dCenter = liftAt(0.0, 0.12);
+      const dMid    = liftAt(mw * 0.55, 0.12);
+      const dTip    = liftAt(mw * 0.95, 0.12);
+      const dComm   = liftAt(mw * 1.25, 0.14);
+      assert.ok(dCenter < dMid && dMid < dTip && dTip < dComm,
+        `${gender} ${expression} rises monotonically to outer corner: [${[dCenter, dMid, dTip, dComm].map((x) => x.toFixed(3)).join(" < ")}]`);
+      Pcalm.dispose();
+      P.dispose();
+    }
+  }
+});
+
+test("3D beards add real forward volume, stay off female bodies, and keep mustaches from curling up in a smile", async () => {
+  await loadModel("male");
+  await loadModel("female");
+  const P = makeDrawnColonist({ gender: "male", facial_hair: "none" });
+  const shownBeards = (root) => {
+    const list = [];
+    root.traverse((o) => {
+      const n = o.parent?.name?.startsWith("Beard_") ? o.parent.name : o.name?.startsWith("Beard_") ? o.name : null;
+      if (o.isMesh && n && o.visible) list.push(n);
+    });
+    return [...new Set(list)];
+  };
+  assert.deepEqual(shownBeards(P.root), []);
+  P.setLook({ gender: "male", facial_hair: "stubble" });
+  assert.deepEqual(shownBeards(P.root), [], "stubble stays a skin layer without a 3D beard shell");
+
+  const skin = P.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.userData.part === "Skin");
+  for (const style of ["mustache", "goatee", "short-beard", "full-beard"]) {
+    P.setLook({ gender: "male", facial_hair: style, expression: "calm" });
+    P.animate({ moving: false, phase: 0, time: 0 });
+    P.root.updateMatrixWorld(true);
+    assert.deepEqual(shownBeards(P.root), [`Beard_${style}`]);
+    const bMesh = P.root.getObjectByName(`Beard_${style}`).getObjectsByProperty("isMesh", true)[0];
+    bMesh.skeleton?.update(); skin.skeleton?.update();
+    const v = new Vector3();
+    let maxBeardZ = -Infinity, maxPhiltrumSkinZ = -Infinity;
+    for (let i = 0; i < bMesh.geometry.attributes.position.count; i++) {
+      bMesh.getVertexPosition(i, v);
+      if (Math.abs(v.x) < 0.5 && v.y > 65.55 && v.y < 66.15) maxBeardZ = Math.max(maxBeardZ, v.z);
+    }
+    for (let i = 0; i < skin.geometry.attributes.position.count; i++) {
+      skin.getVertexPosition(i, v);
+      if (Math.abs(v.x) < 0.5 && v.y > 65.55 && v.y < 66.15) maxPhiltrumSkinZ = Math.max(maxPhiltrumSkinZ, v.z);
+    }
+    assert.ok(maxBeardZ - maxPhiltrumSkinZ > 0.22, `${style} projects ${(maxBeardZ - maxPhiltrumSkinZ).toFixed(3)} units proud of upper-lip skin`);
+  }
+
+  // Verify smiling does NOT curl the outer 3D mustache tips upward above the inner mustache!
+  P.setLook({ gender: "male", facial_hair: "mustache", expression: "bright" });
+  P.animate({ moving: false, phase: 0, time: 0 });
+  P.root.updateMatrixWorld(true);
+  const stache = P.root.getObjectByName("Beard_mustache").getObjectsByProperty("isMesh", true)[0];
+  stache.skeleton?.update();
+  const v = new Vector3();
+  let midY = 0, midN = 0, wingY = 0, wingN = 0;
+  const sp = stache.geometry.attributes.position;
+  for (let i = 0; i < sp.count; i++) {
+    stache.getVertexPosition(i, v);
+    const ax = Math.abs(sp.getX(i));
+    if (ax > 0.15 && ax < 0.45) { midY += v.y; midN++; }
+    if (ax > 1.05 && ax < 1.38) { wingY += v.y; wingN++; }
+  }
+  assert.ok((wingY / wingN) < (midY / midN) - 0.15,
+    `smiling mustache keeps downward chevron arch (wingY=${(wingY / wingN).toFixed(2)} < midY=${(midY / midN).toFixed(2)})`);
+  P.dispose();
+
+  const PF = makeDrawnColonist({ gender: "female", facial_hair: "full-beard" });
+  assert.deepEqual(shownBeards(PF.root), [], "3D beards stay hidden on female figure");
+  PF.dispose();
+});
+
+test("3D glasses fit both bodies, freckles and character lines vary skin paint, and overshirt hem clears trousers", async () => {
+  for (const gender of ["male", "female"]) {
+    await loadModel(gender);
+    const P = makeDrawnColonist({ gender });
+    const skin = P.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.userData.part === "Skin");
+    const plainMat = skin.material;
+
+    // Glasses toggle cleanly
+    for (const g of ["round", "horn", "halfrim"]) {
+      P.setLook({ gender, glasses: g });
+      const active = [];
+      P.root.traverse((o) => {
+        const n = o.parent?.name?.startsWith("Glasses_") ? o.parent.name : o.name?.startsWith("Glasses_") ? o.name : null;
+        if (o.isMesh && n && o.visible) active.push(n);
+      });
+      assert.deepEqual([...new Set(active)], [`Glasses_${g}`], `${gender} shows Glasses_${g}`);
+    }
+
+    // Freckles and character lines produce distinct materials while none restores plainMat
+    P.setLook({ gender, freckles: "sunkissed" });
+    const freckMat = skin.material;
+    assert.notEqual(freckMat, plainMat);
+    P.setLook({ gender, freckles: "sunkissed", lines: "seasoned" });
+    assert.notEqual(skin.material, freckMat);
+    P.setLook({ gender, freckles: "none", lines: "none" });
+    assert.equal(skin.material, plainMat);
+    P.dispose();
+
+    // Overshirt torso hem clears Trousers radially at build=50 and build=100, hips=100
+    for (const [build, hips] of [[50, 50], [100, 100]]) {
+      const PO = makeDrawnColonist({ gender, top: "overshirt", trousers: "work", build, hips });
+      standing(PO);
+      const ov = PO.root.getObjectByName("Overshirt").getObjectsByProperty("isMesh", true)[0];
+      const tr = PO.root.getObjectByName("Trousers").getObjectsByProperty("isMesh", true)[0];
+      ov.skeleton?.update(); tr.skeleton?.update();
+      const v = new Vector3();
+      let ovMaxX = 0, trMaxX = 0;
+      for (let i = 0; i < ov.geometry.attributes.position.count; i++) {
+        const bx = ov.geometry.attributes.position.getX(i), by = ov.geometry.attributes.position.getY(i);
+        if (Math.abs(bx) < 7.2 && by >= 38.0 && by <= 40.4) {
+          ov.getVertexPosition(i, v);
+          ovMaxX = Math.max(ovMaxX, Math.abs(v.x));
+        }
+      }
+      for (let i = 0; i < tr.geometry.attributes.position.count; i++) {
+        const bx = tr.geometry.attributes.position.getX(i), by = tr.geometry.attributes.position.getY(i);
+        if (Math.abs(bx) < 7.2 && by >= 38.0 && by <= 40.4) {
+          tr.getVertexPosition(i, v);
+          trMaxX = Math.max(trMaxX, Math.abs(v.x));
+        }
+      }
+      if (ovMaxX > 0 && trMaxX > 0) {
+        assert.ok(ovMaxX > trMaxX + 0.12, `${gender} b=${build} overshirt hem (${ovMaxX.toFixed(2)}) clears trousers (${trMaxX.toFixed(2)})`);
+      }
+      PO.dispose();
+    }
+  }
+});
+
+test("3D mustaches and beards suppress legacy 2D mustache skin paint on drawn figures while keeping stubble", async () => {
+  await loadModel("male");
+  for (const style of ["mustache", "goatee", "short-beard", "full-beard"]) {
+    const P = makeDrawnColonist({ gender: "male", facial_hair: style });
+    const skinMat = P.root.getObjectsByProperty("isSkinnedMesh", true).find((m) => m.userData.part === "Skin").material;
+    const shader = { uniforms: {}, vertexShader: "#include <common>\n#include <begin_vertex>", fragmentShader: "#include <common>\n#include <color_fragment>" };
+    skinMat.onBeforeCompile(shader);
+    assert.ok(shader.uniforms.uEyeBall.value.w > 0.5, "drawn model provides 3D eyeball metrics");
+    assert.ok(shader.uniforms.uFaceStyle.value.x >= 2, `${style} sets beard style >= 2`);
+    assert.ok(shader.fragmentShader.includes("if (uEyeBall.w > 0.0 && !isStubble) return skin;"),
+      `${style} suppresses legacy 2D painted mustache on the drawn 3D skin`);
+    P.dispose();
+  }
+});
+
+test("hairstyles align scalp-root ink normals with forehead skin, retain 3D lock relief, and paint flow-aligned strand sheen", async () => {
+  for (const gender of ["male", "female"]) {
+    await loadModel(gender);
+    const P = makeDrawnColonist({ gender, style: "long" });
+    const skin = P.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.userData.part === "Skin");
+    const hair = P.root.getObjectByName("Hair_long").getObjectsByProperty("isMesh", true).find((o) => o.userData.part === "Hair");
+    const sPos = skin.inkGeometry.attributes.position, sNor = skin.inkGeometry.attributes.normal;
+    const hPos = hair.inkGeometry.attributes.position, hBaseNor = hair.geometry.attributes.normal, hInkNor = hair.inkGeometry.attributes.normal;
+
+    // 1. Scalp-hairline root vertices on the forehead align their ink normal with forehead skin (eliminating dark helmet rim)
+    const fhY = P.eyeY + (gender === "female" ? 2.42 : 2.58);
+    let rootAligned = 0, rootChecked = 0;
+    for (let i = 0; i < hPos.count; i++) {
+      const hx = hPos.getX(i), hy = hPos.getY(i), hz = hPos.getZ(i);
+      if (Math.abs(hx) > 1.3 || Math.abs(hy - fhY) > 0.35 || hz < 2.2 || hBaseNor.getY(i) <= 0 || hBaseNor.getZ(i) <= 0.5) continue;
+      let bestD2 = Infinity, bestJ = -1;
+      for (let j = 0; j < sPos.count; j++) {
+        const dy = sPos.getY(j) - hy;
+        if (Math.abs(dy) > 0.25) continue;
+        const d2 = (sPos.getX(j) - hx) ** 2 + dy * dy + (sPos.getZ(j) - hz) ** 2;
+        if (d2 < bestD2) { bestD2 = d2; bestJ = j; }
+      }
+      if (bestJ >= 0 && bestD2 < 0.058) {
+        rootChecked++;
+        const dot = hInkNor.getX(i) * sNor.getX(bestJ) + hInkNor.getY(i) * sNor.getY(bestJ) + hInkNor.getZ(i) * sNor.getZ(bestJ);
+        if (dot > 0.90) rootAligned++;
+      }
+    }
+    assert.ok(rootChecked >= 2 && rootAligned === rootChecked,
+      `${gender} feathered forehead hairline ink normals align with skin (${rootAligned}/${rootChecked})`);
+
+    // 2. Sculpted crown locks on short & cropped retain crisp lock-to-lock normal relief (not flattened to a single sphere)
+    for (const style of ["short", "cropped", "side-part"]) {
+      P.setLook({ gender, style });
+      const hm = P.root.getObjectByName(`Hair_${style}`).getObjectsByProperty("isMesh", true).find((o) => o.userData.part === "Hair");
+      const pos = hm.geometry.attributes.position, nor = hm.geometry.attributes.normal;
+      let nonRadial = 0, crownCount = 0;
+      const hcY = P.eyeY + 1.0, hcZ = 0.42;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        if (y < P.eyeY + 2.4) continue;
+        crownCount++;
+        const rx = x, ry = y - hcY, rz = z - hcZ;
+        const rlen = Math.hypot(rx, ry, rz) || 1;
+        const dotRad = (nor.getX(i) * rx + nor.getY(i) * ry + nor.getZ(i) * rz) / rlen;
+        if (dotRad < 0.86) nonRadial++;
+      }
+      assert.ok(crownCount > 50 && nonRadial / crownCount > 0.22,
+        `${gender} ${style} has 3D sculpted lock relief across the crown (${nonRadial}/${crownCount})`);
+    }
+
+    // 3. Hair shader compiles with crown-to-tip flow-aligned strand brushstrokes and broken ribbon highlights
+    const hairMat = hair.material;
+    const shader = {
+      uniforms: {},
+      vertexShader: "#include <common>\n#include <begin_vertex>",
+      fragmentShader: "#include <common>\n#include <color_fragment>\n#include <lights_fragment_end>",
+    };
+    hairMat.onBeforeCompile(shader);
+    assert.ok(shader.fragmentShader.includes("hairFlowP") && shader.fragmentShader.includes("sheenRibbon"),
+      "hair paint uses flow-aligned strand brushstrokes and broken ribbon sheen");
+    P.dispose();
+  }
+});
+
+test("female chest drapes with a natural teardrop profile, dual-mound contour, and clip-free garment layers across builds", async () => {
+  await loadModel("female");
+  await loadModel("male");
+
+  for (const build of [0, 50, 100]) {
+    const PF = makeDrawnColonist({ gender: "female", top: "field-jacket", build });
+    standing(PF);
+    const shirt = PF.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.name === "Shirt" || o.parent?.name === "Shirt");
+    shirt.skeleton?.update();
+    const pos = shirt.geometry.attributes.position, nor = shirt.geometry.attributes.normal;
+    const v = new Vector3();
+
+    let clavZ = -Infinity, sternumApexZ = -Infinity, peakApexZ = -Infinity, waistApexZ = -Infinity;
+    for (let i = 0; i < pos.count; i++) {
+      if (pos.getZ(i) < 1.0 || nor.getZ(i) < 0.15) continue;
+      shirt.getVertexPosition(i, v);
+      const ax = Math.abs(v.x);
+      if (ax < 0.7 && v.y > 55.8 && v.y < 57.0) clavZ = Math.max(clavZ, v.z);
+      if (ax < 0.55 && v.y > 50.5 && v.y < 51.9) sternumApexZ = Math.max(sternumApexZ, v.z);
+      const rx = Math.abs(pos.getX(i)), ry = pos.getY(i);
+      if (rx > 1.80 && rx < 2.70 && ry > 50.5 && ry < 51.9) peakApexZ = Math.max(peakApexZ, v.z);
+      if (rx > 1.80 && rx < 2.70 && ry > 45.2 && ry < 46.8) waistApexZ = Math.max(waistApexZ, v.z);
+    }
+
+    // 1. Calm anatomical clavicle slope (no high pigeon-chest balloon under collar)
+    assert.ok(peakApexZ > clavZ + 1.15, `build=${build} teardrop bust apex (${peakApexZ.toFixed(2)}) sits cleanly forward of upper clavicle (${clavZ.toFixed(2)})`);
+    // 2. Natural dual-mound contour (twin bust peaks at |x|~2.24 project ahead of center sternum; no central monobust loaf)
+    assert.ok(peakApexZ > sternumApexZ + 0.32, `build=${build} dual-mound apex (${peakApexZ.toFixed(2)}) projects ahead of sternum (${sternumApexZ.toFixed(2)})`);
+    // 3. Natural bust-over-waist projection without jutting out like an exaggerated prow
+    assert.ok(peakApexZ > waistApexZ + 1.10 && peakApexZ < (build === 100 ? 7.35 : 6.25), `build=${build} bust-over-waist relief (${(peakApexZ - waistApexZ).toFixed(2)}) stays grounded`);
+    PF.dispose();
+
+    // 4. Open Overshirt Tee and Work Vest V-neck insert stay strictly proud of underlying Shirt/Front at every build
+    const PO = makeDrawnColonist({ gender: "female", top: "overshirt", build });
+    standing(PO);
+    const ovShirt = PO.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => (o.name === "Shirt" || o.parent?.name === "Shirt") && o.userData.part === "Shirt");
+    const tee = PO.root.getObjectByName("Overshirt").getObjectsByProperty("isMesh", true).find((o) => o.userData.part === "Tee");
+    ovShirt.skeleton?.update(); tee.skeleton?.update();
+    let shMidZ = -Infinity, teeMidZ = -Infinity;
+    for (let i = 0; i < ovShirt.geometry.attributes.position.count; i++) {
+      if (ovShirt.geometry.attributes.position.getZ(i) < 1.0) continue;
+      ovShirt.getVertexPosition(i, v);
+      if (Math.abs(v.x) < 0.45 && v.y > 50.6 && v.y < 51.8) shMidZ = Math.max(shMidZ, v.z);
+    }
+    for (let i = 0; i < tee.geometry.attributes.position.count; i++) {
+      tee.getVertexPosition(i, v);
+      if (Math.abs(v.x) < 0.45 && v.y > 50.6 && v.y < 51.8) teeMidZ = Math.max(teeMidZ, v.z);
+    }
+    assert.ok(teeMidZ > shMidZ + 0.08, `build=${build} Overshirt Tee (${teeMidZ.toFixed(2)}) stays cleanly proud of Shirt (${shMidZ.toFixed(2)})`);
+    PO.dispose();
+  }
+
+  // 5. Female cloth paint enables uFemCloth drape shading while male cloth paint keeps uFemCloth = 0
+  const PFc = makeDrawnColonist({ gender: "female", top: "field-jacket" });
+  const PMc = makeDrawnColonist({ gender: "male", top: "field-jacket" });
+  const fShirtMat = PFc.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.userData.part === "Shirt").material;
+  const mShirtMat = PMc.root.getObjectsByProperty("isSkinnedMesh", true).find((o) => o.userData.part === "Shirt").material;
+  const fSh = { uniforms: {}, vertexShader: "#include <common>\n#include <begin_vertex>", fragmentShader: "#include <common>\n#include <color_fragment>" };
+  const mSh = { uniforms: {}, vertexShader: "#include <common>\n#include <begin_vertex>", fragmentShader: "#include <common>\n#include <color_fragment>" };
+  fShirtMat.onBeforeCompile(fSh);
+  mShirtMat.onBeforeCompile(mSh);
+  assert.equal(fSh.uniforms.uFemCloth.value, 1.0);
+  assert.equal(mSh.uniforms.uFemCloth.value, 0.0);
+  PFc.dispose();
+  PMc.dispose();
+});
+
+test("grounded movement cushions weight after heel strike, settles stops without hip pops, damps tool-arm swing, banks turns, and breathes with rooted boots", async () => {
+  await loadModel("female");
+  await loadModel("male");
+
+  // 1. Weight-acceptance cushion: pelvis dips lower during weight acceptance (u=0.13) than at initial heel strike (u=0.00)
+  const PW = makeColonist({ gender: "female", stance: "easygoing" });
+  for (let i = 0; i < 40; i++) PW.animate({ moving: true, slow: true, phase: 0 });
+  PW.animate({ moving: true, slow: true, phase: 0.0 });
+  const strikePelvisY = PW.body.position.y;
+  PW.animate({ moving: true, slow: true, phase: 0.13 * Math.PI * 2 });
+  const settlePelvisY = PW.body.position.y;
+  assert.ok(settlePelvisY < strikePelvisY - 0.15,
+    `hips cushion downward after heel strike (settle=${settlePelvisY.toFixed(2)} < strike=${strikePelvisY.toFixed(2)})`);
+
+  // 2. Pop-free walk-to-idle transition: frame-to-frame pelvisX step stays smooth (< 0.16 per frame) all the way to full rest
+  let prevX = PW.body.position.x, maxJumpX = 0, lateJumpX = 0;
+  for (let i = 0; i < 60; i++) {
+    PW.animate({ moving: false, slow: true, phase: 0.13 * Math.PI * 2, time: 0 });
+    const curX = PW.body.position.x, stepX = Math.abs(curX - prevX);
+    maxJumpX = Math.max(maxJumpX, stepX);
+    if (i >= 15) lateJumpX = Math.max(lateJumpX, stepX);
+    prevX = curX;
+  }
+  assert.ok(maxJumpX < 0.30 && lateJumpX < 0.03 && Math.abs(prevX - 0.46) < 0.02,
+    `walk-to-idle settles smoothly to easygoing stance without a late sideways pop (maxJump=${maxJumpX.toFixed(3)}, lateJump=${lateJumpX.toFixed(4)}, finalX=${prevX.toFixed(3)})`);
+
+  // 3. Corner banking & head-lead steering when turning while walking
+  for (let i = 0; i < 35; i++) PW.animate({ moving: true, slow: true, phase: 0.4 });
+  PW.animate({ moving: true, slow: true, phase: 0.4, turnRate: 0 });
+  const straightHeadY = PW.head.rotation.y;
+  PW.animate({ moving: true, slow: true, phase: 0.4, turnRate: 2.0 });
+  assert.ok(PW.body.rotation.z < -0.02 && PW.head.rotation.y > straightHeadY + 0.08,
+    `turning banks body inward (${PW.body.rotation.z.toFixed(3)}) while head leads into turn`);
+  PW.dispose();
+
+  // 4. Weighted tool carry damps left tool-arm swing compared to empty-handed walk
+  const PT = makeColonist({ gender: "male" });
+  for (let i = 0; i < 35; i++) PT.animate({ moving: true, slow: true, phase: 0 });
+  PT.animate({ moving: true, slow: true, phase: 0 });
+  const freeSwingSpan = Math.abs(PT.shoulders[1].rotation.x - (PT.animate({ moving: true, slow: true, phase: Math.PI }), PT.shoulders[1].rotation.x));
+  PT.setTool("broom");
+  PT.animate({ moving: true, slow: true, phase: 0 });
+  const toolA = PT.shoulders[1].rotation.x;
+  PT.animate({ moving: true, slow: true, phase: Math.PI });
+  const toolSwingSpan = Math.abs(toolA - PT.shoulders[1].rotation.x);
+  assert.ok(toolSwingSpan < freeSwingSpan * 0.65,
+    `carried tool damps left arm swing (${toolSwingSpan.toFixed(3)} < ${(freeSwingSpan * 0.65).toFixed(3)})`);
+
+  // 5. Living idle (time > 0): clavicles & chest breathe visibly while planted boot ankle stays rooted horizontally
+  PT.setTool("hand");
+  for (let i = 0; i < 50; i++) PT.animate({ moving: false, time: 0.1 });
+  const footL = PT.root.getObjectByName("Foot_L");
+  PT.animate({ moving: false, time: 1.65, noBlink: true }); // near peak inhale
+  PT.root.updateMatrixWorld(true);
+  const inhaleClav = PT.figure.clavicles[1].rotation.z;
+  const footPosA = footL.getWorldPosition(new Vector3());
+  PT.animate({ moving: false, time: 4.05, noBlink: true }); // near relaxed exhale + shifted drift
+  PT.root.updateMatrixWorld(true);
+  const exhaleClav = PT.figure.clavicles[1].rotation.z;
+  const footPosB = footL.getWorldPosition(new Vector3());
+  assert.ok(inhaleClav > exhaleClav + 0.02,
+    `clavicles rise gently on inhale (${inhaleClav.toFixed(4)} > ${exhaleClav.toFixed(4)})`);
+  assert.ok(Math.abs(footPosA.x - footPosB.x) < 0.06,
+    `idle weight drift keeps planted boots rooted horizontally (slip=${Math.abs(footPosA.x - footPosB.x).toFixed(4)})`);
+  PT.dispose();
 });

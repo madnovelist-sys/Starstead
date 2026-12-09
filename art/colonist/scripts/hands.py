@@ -13,7 +13,8 @@ FINGERS = {
 }
 PALM, THUMB_ROOT = 273, 359
 # a relaxed hand: each joint bends a little more toward the little finger (degrees, knuckle first)
-RELAXED = {"index": (16, 26, 14), "middle": (19, 30, 16), "ring": (22, 34, 17), "little": (25, 38, 18), "thumb": (10, 16)}
+RELAXED = {"index": (16, 26, 14), "middle": (19, 30, 16), "ring": (22, 34, 17), "little": (25, 38, 18), "thumb": (14, 20)}
+RELAXED_THUMB_IN = 18  # natural resting thumb adduction alongside the index finger
 # from there, a hand closed round a handle: the fingers wrap it, the thumb comes in over them
 GRIP = {"index": (44, 58, 33), "middle": (49, 63, 37), "ring": (54, 66, 37), "little": (59, 69, 37), "thumb": (20, 30)}
 GRIP_THUMB_IN = 30      # degrees the thumb turns in across the palm

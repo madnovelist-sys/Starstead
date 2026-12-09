@@ -15,25 +15,25 @@ MALE_MARKS = (0.0, 0.1058, 0.4859, 0.7968, 1.0444, 1.2725, 1.404, 1.4695, 1.63, 
 # What differs between the bodies beyond heights.
 BODIES = {
     "male": dict(
-        head_scale=0.88,        # about 6.3 heads tall without hair, as on the model sheet
+        head_scale=0.715,  # grounded ~7.1-head adult male proportions        # about 6.3 heads tall without hair, as on the model sheet
         slim=0.95,              # the base body is heroic; narrow the chest and shoulders
         trouser_r=0.060,        # trouser legs hang straight at this radius below the knee
         boot=1.0,               # boot size
         chest=1.0,              # chest pocket spacing and size, across
         shoulder=1.0,           # how far out the shoulders are
-        ears=0.85,              # ear size against the base body's
+        ears=0.67,              # ear size against the base body's
         brow=1.0,               # brow thickness
         bust=None,              # (apex across, apex height, depth) in metres on this body, or None
         game_scale=41.0,        # game units per metre: puts the eyes where the classic figure's are
     ),
     "female": dict(
-        head_scale=0.92,
+        head_scale=0.720,  # grounded ~7.1-head adult female proportions
         slim=1.0,
         trouser_r=0.055,
         boot=0.9,
         chest=0.78,
-        shoulder=0.68,
-        ears=0.76,
+        shoulder=0.79,  # natural adult female shoulders
+        ears=0.60,
         brow=0.7,
         bust=(0.050, 1.150, 0.039),
         game_scale=42.6,        # a little under his height in play: about 6% shorter

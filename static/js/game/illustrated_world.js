@@ -1,10 +1,10 @@
 // Grounded illustrations share the map's depth and camera, including during a turn.
 import * as THREE from "../vendor/three.min.js";
-import { CEL_HEIGHT, COLONIST_HEIGHT, drawColonist, facingFrame, walkFrame } from "./colonist.js";
+import { CEL_HEIGHT, COLONIST_HEIGHT, colonistAssetsReady, drawColonist, walkFrame } from "./colonist.js";
 
 const UNIT = COLONIST_HEIGHT / CEL_HEIGHT;
-const CEL_WIDTH = 96, CEL_BOTTOM = 6, CARD_HEIGHT = 140;
-const RESOLUTION = 2;
+const CEL_WIDTH = 112, CEL_BOTTOM = 10, CARD_HEIGHT = 150;
+const RESOLUTION = 3;
 const fieldCells = {
   tree: [15, 73, 505, 465],
   spearleaf: [545, 62, 984, 479],
@@ -28,7 +28,7 @@ function canvasTexture(canvas) {
 function card(width, height, map, bottom = 0) {
   const geometry = new THREE.PlaneGeometry(width, height);
   geometry.translate(0, height / 2 - bottom, 0);
-  return new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ map, transparent: true, alphaTest: 0.26 }));
+  return new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ map, transparent: true, alphaTest: 0.22 }));
 }
 
 export class FieldArt {
@@ -141,18 +141,27 @@ export class IllustratedColonist {
     this.root.add(this.shadow, this.cel);
     this.yaw = 0;
     this.hand = new THREE.Vector3();
-    this.dayColor = new THREE.Color("#f1e7d3");
+    this.dayColor = new THREE.Color("#f5ecda");
   }
 
   update(data, yaw, pitch, light) {
     this.root.position.set(data.x, 0, data.y);
     const turn = (data.yaw ?? this.yaw) - this.yaw;
-    this.yaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * 0.25;
+    this.yaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * 0.26;
     this.cel.rotation.y = yaw;
     this.cel.material.color.copy(light).multiply(this.dayColor);
+
+    const rel = Math.atan2(Math.sin(this.yaw - yaw), Math.cos(this.yaw - yaw));
+    const qAngle = Math.round(rel * 36) / 36;
+    const isRunning = !!(data.moving && data.slow === false);
+    const qPhase = data.moving ? Math.round(((data.phase || 0) % (Math.PI * 2)) * 24) / 24 : null;
     const frame = walkFrame(data.phase);
-    const face = facingFrame(this.yaw - yaw);
-    const actionFrame = data.act ? Math.floor(data.time * 12) : 0;
+    const qTime = data.act
+      ? Math.floor((data.time || 0) * 14) / 14
+      : data.moving
+        ? Math.floor((data.time || 0) * 12) / 12
+        : Math.floor((data.time || 0) * 8) / 8;
+
     const dx = data.reach ? data.reach.x - data.x : 0;
     const dz = data.reach ? data.reach.y - data.y : 0;
     const sin = Math.sin(yaw), cos = Math.cos(yaw);
@@ -161,14 +170,23 @@ export class IllustratedColonist {
       Math.round(((dx * sin + dz * cos) * Math.tan(pitch) - data.reach.h) / UNIT),
     ] : null;
     const look = JSON.stringify(data.look || {});
-    const key = JSON.stringify([look, data.moving ? frame : null, face, data.act, actionFrame, reach]);
+    const key = JSON.stringify([colonistAssetsReady(), look, data.moving ? qPhase : null, isRunning, qAngle, data.act, qTime, reach]);
     if (key !== this.key) {
       this.key = key;
       const ctx = this.ctx;
       ctx.setTransform(RESOLUTION, 0, 0, RESOLUTION, this.canvas.width / 2, this.canvas.height - CEL_BOTTOM * RESOLUTION);
       ctx.clearRect(-CEL_WIDTH / 2, CEL_BOTTOM - CARD_HEIGHT, CEL_WIDTH, CARD_HEIGHT);
-      this.grip = drawColonist(ctx, data.look, { moving: data.moving, frame, angle: face * Math.PI / 4,
-        act: data.act, time: actionFrame / 12, reach });
+      this.grip = drawColonist(ctx, data.look, {
+        moving: data.moving,
+        slow: data.slow !== false,
+        running: isRunning,
+        phase: qPhase ?? undefined,
+        frame,
+        angle: qAngle,
+        act: data.act,
+        time: qTime,
+        reach,
+      });
       this.map.needsUpdate = true;
     }
     const [x, y] = this.grip;

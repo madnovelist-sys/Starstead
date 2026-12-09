@@ -26,11 +26,11 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
-STYLES = ["short", "long", "curly", "bun", "cropped", "braid", "side-part", "tied-back", "coils", "wavy", "undercut", "shaved"]
+STYLES = ["short", "long", "curly", "long-curly", "bun", "cropped", "braid", "side-part", "tied-back", "coils", "wavy", "undercut", "shaved"]
 
 K = None          # build_colonist, for its materials, helpers and the body profile (set by build_all)
-SIDE_HUG = 0.45   # at the sides of the head, hair stands this much less far off it than on top
-EAR_ROOM = 0.012  # how far outside the ear long hair falls
+SIDE_HUG = 0.54   # at the sides of the head, hair stands this much less far off it than on top
+EAR_ROOM = 0.004  # how far outside the ear long hair falls
 
 
 def smoothstep(x, a, b):
@@ -54,7 +54,7 @@ def _finish(name, verts, faces, subsurf=1, material="Hair"):
     return obj
 
 
-def cap(name, body, eye_z, front=0.096, arch=0.024, temple=-0.012, above_ear=0.012, nape=-0.075,
+def cap(name, body, eye_z, front=0.078, arch=-0.008, temple=-0.016, above_ear=0.014, nape=-0.075,
         base=0.003, top=0.012, rise=0.004, thick=0.0025, ears=True, volume=None, taper=4, samples=None,
         material="Hair", subsurf=1, keep=None):
     """The scalp above a hairline, lifted by `base` everywhere, up to `top` more on the crown.
@@ -138,7 +138,7 @@ def spline(points, n):
     return out
 
 
-def tube(name, path, width, flat, centre, sides=10, subsurf=1, material="Hair", root=0.0):
+def tube(name, path, width, flat, centre, sides=8, subsurf=1, material="Hair", root=0.26):
     """A clump along `path` (a list of points), `width(t)` across and `flat` as deep (a number,
     or a function of the point on the path), its flat side facing away from `centre` (a point,
     or a function of the point). Over the first `root` of its length it thickens from a quarter
@@ -161,7 +161,9 @@ def tube(name, path, width, flat, centre, sides=10, subsurf=1, material="Hair", 
         deep = w * (flat(p) if callable(flat) else flat) * (0.25 + 0.75 * min(1.0, t / root) ** 0.7 if root else 1.0)
         for k in range(sides):
             ang = 2 * math.pi * k / sides
-            verts.append(p + across * math.cos(ang) * w / 2 + out * math.sin(ang) * deep / 2)
+            s_ang = math.sin(ang)
+            y_prof = 0.68 * (max(0.0, s_ang) ** 0.85) if s_ang >= 0 else 0.24 * s_ang
+            verts.append(p + across * math.cos(ang) * w / 2 + out * y_prof * deep)
     rings = len(path)
     for i in range(rings - 1):
         for k in range(sides):
@@ -291,7 +293,7 @@ def M(u, v):
     return Vector((math.sin(u), -math.cos(u) * math.cos(v), math.cos(u) * math.sin(v)))
 
 
-def above_line(H, p, front=0.096, arch=0.024, temple=-0.012, above_ear=0.012, nape=-0.075):
+def above_line(H, p, front=0.078, arch=-0.008, temple=-0.016, above_ear=0.014, nape=-0.075):
     """Whether `p` is above the hairline (the same rule as cap())."""
     d = p - H.centre
     fr = math.cos(math.atan2(d.x, -d.y))
@@ -638,7 +640,7 @@ def short(body, H):
     rng = np.random.default_rng(5)
     cap("Hair short cap", body, H.eye_z, base=0.003, top=0.004, rise=0.002)
     lean = -29 if fem else -34
-    rise = 0.029 if fem else 0.034
+    rise = 0.020 if fem else 0.023
     for i, u in enumerate((-42, -30, -18, -6, 6, 18, 30, 42)):
         v0 = hairline_v(H, u)
         r = rise * (1 - 0.72 * ((u - 5) / 51) ** 2) * rng.uniform(0.86, 1.12)
@@ -794,6 +796,18 @@ def curly(body, H):
           spacing=1.24, seed=7)
 
 
+def long_curly(body, H):
+    """Bouncy curly crown cascading in 3D spiral ringlet clusters over the shoulders and down the back."""
+    fem = is_female()
+    curls("long-curly", body, H, H.centre + Vector((0, 0.006, 0.011)), (H.top - H.centre.z) + 0.008, 0.0185,
+          spacing=1.22, seed=19)
+    back_end = H.shoulder_z - (0.18 if fem else 0.16)
+    bottom = lambda a: back_end + 0.045 * max(0.0, math.cos(math.radians(a)) + 0.35)
+    grid = sheet("Hair long-curly sheet", H, np.linspace(64, 296, 27), bottom, rows=38, wave=0.022,
+                 lift=0.008, behind=True, spread=0.28)
+    ribbons("long-curly", H, grid, start=2, width=0.056, lift=0.008, tip=0.018, curl=0.018, sway=0.016, waves=2.8, seed=23)
+
+
 def coils(body, H):
     """A big rounded puff of coils, widest above the ears and on top."""
     curls("coils", body, H, H.centre + Vector((0, 0.014, 0.036)), (H.top - H.centre.z) + 0.024, 0.026,
@@ -830,12 +844,12 @@ def long(body, H):
     grid = sheet("Hair long sheet", H, np.linspace(56, 304, 31), bottom, rows=44, lift=0.003 + fuller,
                  behind=True, spread=0.3)
     sway, waves = (0.011, 1.4) if fem else (0.006, 0.9)
-    ribbons("long", H, grid, width=0.056, tip=0.09, sway=sway, waves=waves, seed=6)
+    ribbons("long", H, grid, width=0.062, tip=0.022, sway=sway, waves=waves, seed=6)
 
 
 BUILDERS = {
     "short": short, "cropped": cropped, "shaved": shaved, "side-part": side_part, "undercut": undercut,
-    "curly": curly, "coils": coils, "bun": bun, "tied-back": tied_back, "braid": braid, "wavy": wavy, "long": long,
+    "curly": curly, "long-curly": long_curly, "coils": coils, "bun": bun, "tied-back": tied_back, "braid": braid, "wavy": wavy, "long": long,
 }
 
 

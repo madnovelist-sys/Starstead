@@ -2,8 +2,8 @@
 import { api } from "./api.js";
 import * as D from "./game/draw.js";
 import { Game } from "./game/game.js";
-import { AvatarPreview, paintPortrait } from "./game/avatar_preview.js";
-import { loadDrawnColonist, onDrawnColonistReady } from "./game/drawn_colonist.js";
+import { AvatarPreview, PREVIEW_ANIMATIONS, PREVIEW_EXPRESSIONS, PREVIEW_LIGHTING, paintPortrait } from "./game/avatar_preview.js";
+import { isometricDirection, onColonistAssetsReady } from "./game/colonist.js";
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -19,10 +19,10 @@ const dayLabel = (ts) => {
 const WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 // earned extras the colonist wears, so a locked one can be tried on in the Me page preview
 // (the glowmoth flies alongside in the game, so the preview has nothing to show for it)
-const TRY_ON = new Set(["scarf", "hat"]);
+const TRY_ON = new Set(["scarf", "hat", "glowmoth"]);
 // her makeup, chosen part by part, and the face choices that bring the preview in close
 const MAKEUP_PARTS = [["eyeshadow", "Eyeshadow"], ["eyeliner", "Eyeliner"], ["blush", "Blush"], ["lipstick", "Lipstick"]];
-const FACE_STYLES = new Set([...MAKEUP_PARTS.map(([key]) => key), "facial_hair"]);
+const FACE_STYLES = new Set([...MAKEUP_PARTS.map(([key]) => key), "facial_hair", "face_preset", "scar"]);
 
 const ICON = {
   today: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
@@ -44,9 +44,9 @@ class App {
     this.filter = "all";
     this.expanded = new Set();
     this.game = null;
-    // the drawn colonist loads in the background; repaint the figures once it's here
-    loadDrawnColonist();
-    onDrawnColonistReady(() => { try { this.paint(); } catch (err) { console.warn(err); } });
+    this.avatarAngle = -35;
+    this.avatarMotion = "idle";
+    this._bindStageDrag();
     this.root.addEventListener("click", (e) => this.onClick(e));
     document.addEventListener("click", (e) => { if (e.target.closest("#modal-root")) this.onClick(e); });
     this.root.addEventListener("change", (e) => this.onChange(e));
@@ -56,6 +56,7 @@ class App {
       if (!this.game?.running && this.state?.me && !document.hidden && !$("#modal-root").children.length && !this.root.querySelector(".creator :focus")) this.refresh();
     }, 15000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden && !this.game?.running) this.refresh(); });
+    onColonistAssetsReady(() => this.paint());
     this.refresh();
   }
 
@@ -145,11 +146,55 @@ class App {
     }
   }
 
+  _bindStageDrag() {
+    let dragX = null, startAngle = 0;
+    this.root.addEventListener("pointerdown", (e) => {
+      const stage = e.target.closest(".creator-stage");
+      if (!stage) return;
+      dragX = e.clientX;
+      startAngle = this.avatarAngle ?? -45;
+      stage.setPointerCapture?.(e.pointerId);
+      stage.classList.add("dragging");
+    });
+    this.root.addEventListener("pointermove", (e) => {
+      if (dragX === null) return;
+      let next = startAngle + (e.clientX - dragX) * 0.85;
+      while (next > 180) next -= 360;
+      while (next < -180) next += 360;
+      this.avatarAngle = Math.round(next);
+      const slider = this.root.querySelector("[data-preview-angle]");
+      if (slider) slider.value = String(this.avatarAngle);
+      this._syncCornerButtons();
+      this.drawAvatar();
+    });
+    const stop = () => {
+      if (dragX === null) return;
+      dragX = null;
+      this.root.querySelector(".creator-stage.dragging")?.classList.remove("dragging");
+    };
+    this.root.addEventListener("pointerup", stop);
+    this.root.addEventListener("pointercancel", stop);
+  }
+
+  _syncCornerButtons() {
+    const ang = this.avatarAngle ?? -45;
+    const activeQuad = isometricDirection(ang * Math.PI / 180);
+    const snapQuad = { "-45": "SE", "45": "SW", "135": "NW", "-135": "NE" };
+    for (const btn of this.root.querySelectorAll("[data-preview-snap]")) {
+      const on = snapQuad[btn.dataset.previewSnap] === activeQuad;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-pressed", String(on));
+    }
+  }
+
   drawAvatar() {
     const saved = this.draft || this.state.me.player.appearance;
     const look = this.tryOn ? { ...saved, cosmetic: this.tryOn } : saved;
-    const angle = this.avatarAngle ?? -22;
-    if (this.avatarPreview) this.avatarPreview.draw(look, angle, this.avatarCloseup);
+    const angle = this.avatarAngle ?? -45;
+    const motion = this.avatarMotion || "idle";
+    const exprPreview = this.avatarExprPreview || "";
+    const light = this.avatarLighting || "daylight";
+    if (this.avatarPreview) this.avatarPreview.draw(look, angle, this.avatarCloseup, motion, exprPreview, light);
     else D.figure($("#figure"), look, 0, { angle, closeup: this.avatarCloseup });
   }
 
@@ -545,15 +590,17 @@ class App {
     const labels = { "field-jacket": "Field jacket", "work-vest": "Canvas vest", overshirt: "Work overshirt",
       work: "Work trousers", patched: "Patched trousers", trail: "Trail trousers", "lace-up": "Lace-up boots", riding: "Riding boots",
       soft: "Soft arch", straight: "Straight", arched: "High arch", angled: "Angled", bushy: "Bushy", fine: "Fine",
-      "soft-rose": "Soft rose", "short-beard": "Short beard" };
+      "soft-rose": "Soft rose", "short-beard": "Short beard", "full-beard": "Full beard", round: "Round wire", horn: "Horn-rimmed", halfrim: "Half-rim", cheeks: "Nose and cheeks", sunkissed: "Sun-kissed", laugh: "Laugh lines", seasoned: "Seasoned", calm: "Calm", warm: "Warm smile", bright: "Bright grin", focused: "Focused", wry: "Wry smirk", relaxed: "Relaxed", confident: "Hand on hip", easygoing: "Easygoing", attentive: "Steady",
+      classic: "Classic", angular: "Angular", broad: "Broad", brow: "Brow scar", cheek: "Cheek scar", chin: "Chin scar", bridge: "Nose-bridge scar" };
+    const keyLabels = { face_preset: { classic: "Classic", angular: "Angular", soft: "Soft oval", broad: "Broad" } };
     const colors = { skin: ["Fair", "Warm light", "Tan", "Brown", "Deep brown"],
-      hair: ["Black", "Brown", "Auburn", "Blond", "Silver", "Slate"], jacket: ["Rust", "Teal", "Moss", "Heather", "Ochre", "Brick"],
+      hair: ["Black", "Brown", "Auburn", "Blond", "Silver", "Slate"], jacket: ["Rust", "Teal", "Moss", "Heather", "Ochre", "Brick", "Indigo", "Sand"],
       iris: ["Brown", "Dark brown", "Hazel", "Green", "Blue", "Grey"] };
     // an option the server doesn't offer (one still running older code) is left out, not an error
     const sw = (key, label) => !opts[key] ? "" : `<div class="label">${label}</div><div class="swatches" role="group" aria-label="${label}">${opts[key].map((color, i) =>
       `<button type="button" class="swatch ${look[key] === color ? "on" : ""}" style="background:${color}" data-look="${key}" data-val="${color}" aria-pressed="${look[key] === color}" aria-label="${label} ${colors[key][i]}"></button>`).join("")}</div>`;
     const choice = (key, label) => !opts[key] ? "" : `<label class="field"><span>${label}</span><select class="input" data-look-choice="${key}">
-      ${opts[key].map((value) => `<option value="${value}" ${value === look[key] ? "selected" : ""}>${labels[value] || (value[0].toUpperCase() + value.slice(1).replaceAll("-", " "))}</option>`).join("")}</select></label>`;
+      ${opts[key].map((value) => `<option value="${value}" ${value === look[key] ? "selected" : ""}>${keyLabels[key]?.[value] || labels[value] || (value[0].toUpperCase() + value.slice(1).replaceAll("-", " "))}</option>`).join("")}</select></label>`;
     const BODY = ["height", "build", "shoulders", "hips"];
     const range = ([key, label]) => `<label class="avatar-range"><span>${label}</span>
       <input type="range" min="0" max="100" value="${look[key] ?? 50}" data-look-range="${key}"><output>${look[key] ?? 50}</output></label>`;
@@ -574,16 +621,50 @@ class App {
       <div class="grid-2 profile-grid">
         <section class="card"><div class="card-head"><h2>Appearance</h2></div>
           <div class="creator"><div class="creator-visual">
-            <div class="creator-stage"><canvas id="figure" width="480" height="640" aria-label="Avatar preview"></canvas></div>
+            <div class="creator-stage" title="Drag left or right to turn your colonist"><canvas id="figure" width="480" height="640" aria-label="Avatar preview"></canvas></div>
             <div class="seg creator-frame" aria-label="Preview framing">
               <button type="button" class="${this.avatarCloseup ? "" : "on"}" data-preview-frame="body" aria-pressed="${!this.avatarCloseup}">Full body</button>
-              <button type="button" class="${this.avatarCloseup ? "on" : ""}" data-preview-frame="face" aria-pressed="${!!this.avatarCloseup}">Face</button>
+              <button type="button" class="${this.avatarCloseup ? "on" : ""}" data-preview-frame="face" aria-pressed="${!!this.avatarCloseup}">Portrait</button>
             </div>
-            <label class="creator-angle"><span>Rotate preview</span><input type="range" min="-180" max="180" value="${this.avatarAngle ?? -22}" data-preview-angle></label>
+            <div class="seg creator-motion" role="group" aria-label="Quick animation preview">
+              ${[["idle", "Idle"], ["walk", "Walk"], ["run", "Run"], ["sweep", "Sweep"]].map(([m, lbl]) => {
+                const on = (this.avatarMotion || "idle") === m;
+                return `<button type="button" class="${on ? "on" : ""}" data-preview-motion="${m}" aria-pressed="${on}">${lbl}</button>`;
+              }).join("")}
+            </div>
+            <div class="creator-studio-row">
+              <label class="creator-mini-field"><span>Action</span>
+                <select class="input" data-preview-motion-select aria-label="All 14 animations">
+                  ${PREVIEW_ANIMATIONS.map(([m, lbl]) => `<option value="${m}" ${(this.avatarMotion || "idle") === m ? "selected" : ""}>${lbl}</option>`).join("")}
+                </select>
+              </label>
+              <label class="creator-mini-field"><span>Expression</span>
+                <select class="input" data-preview-expression aria-label="Preview facial expression">
+                  ${PREVIEW_EXPRESSIONS.map(([ex, lbl]) => `<option value="${ex}" ${(this.avatarExprPreview || "") === ex ? "selected" : ""}>${lbl}</option>`).join("")}
+                </select>
+              </label>
+            </div>
+            <div class="creator-light-bar" role="group" aria-label="Lighting preview">
+              ${PREVIEW_LIGHTING.map(([lt, lbl]) => {
+                const on = (this.avatarLighting || "daylight") === lt;
+                return `<button type="button" class="${on ? "on" : ""}" data-preview-light="${lt}" aria-pressed="${on}">${lbl}</button>`;
+              }).join("")}
+            </div>
+            <div class="creator-turn">
+              <div class="creator-turn-head"><span>Isometric view</span>
+                <div class="creator-corners" role="group" aria-label="Isometric corner views">
+                  ${[[-45, "SE"], [45, "SW"], [135, "NW"], [-135, "NE"]].map(([deg, lbl]) => {
+                    const on = isometricDirection((this.avatarAngle ?? -45) * Math.PI / 180) === lbl;
+                    return `<button type="button" class="${on ? "on" : ""}" data-preview-snap="${deg}" aria-pressed="${on}">${lbl}</button>`;
+                  }).join("")}
+                </div>
+              </div>
+              <input type="range" min="-180" max="180" value="${this.avatarAngle ?? -45}" aria-label="Rotate preview" data-preview-angle>
+            </div>
             <button class="btn small primary creator-save" data-act="saveLook" ${this.draft && !this.savingLook ? "" : "disabled"}>${this.savingLook ? "Saving…" : "Save look"}</button>
           </div><div class="creator-controls">
-            <fieldset><legend>Body</legend>${choice("gender", "Gender")}${sw("skin", "Skin tone")}${bodySliders}</fieldset>
-            <fieldset><legend>Face and hair</legend>${sw("hair", "Hair color")}${choice("style", "Hairstyle")}${sw("iris", "Eye color")}${choice("brows", "Eyebrows")}${faceStyle}${faceSliders}</fieldset>
+            <fieldset><legend>Body</legend>${choice("gender", "Gender")}${sw("skin", "Skin tone")}${choice("stance", "Stance")}${bodySliders}</fieldset>
+            <fieldset><legend>Face and hair</legend>${choice("face_preset", "Facial structure")}${sw("hair", "Hair color")}${choice("style", "Hairstyle")}${sw("iris", "Eye color")}${choice("brows", "Eyebrows")}${choice("expression", "Expression")}${choice("glasses", "Glasses")}${choice("freckles", "Freckles")}${choice("scar", "Facial scar")}${choice("lines", "Character lines")}${faceStyle}${faceSliders}</fieldset>
             <fieldset><legend>Clothing</legend>${choice("top", "Top")}${sw("jacket", "Top color")}${choice("trousers", "Trousers")}${choice("boots", "Boots")}</fieldset>
             <fieldset><legend>Earned extras</legend>
             ${cosmetics.map((c) => {
@@ -807,6 +888,34 @@ class App {
       }
       return this.drawAvatar();
     }
+    const mot = t.closest("[data-preview-motion]");
+    if (mot) {
+      this.avatarMotion = mot.dataset.previewMotion;
+      for (const choice of this.root.querySelectorAll("[data-preview-motion]")) {
+        choice.classList.toggle("on", choice === mot);
+        choice.setAttribute("aria-pressed", String(choice === mot));
+      }
+      const sel = this.root.querySelector("[data-preview-motion-select]");
+      if (sel) sel.value = this.avatarMotion;
+      return this.drawAvatar();
+    }
+    const lgt = t.closest("[data-preview-light]");
+    if (lgt) {
+      this.avatarLighting = lgt.dataset.previewLight;
+      for (const choice of this.root.querySelectorAll("[data-preview-light]")) {
+        choice.classList.toggle("on", choice === lgt);
+        choice.setAttribute("aria-pressed", String(choice === lgt));
+      }
+      return this.drawAvatar();
+    }
+    const snap = t.closest("[data-preview-snap]");
+    if (snap) {
+      this.avatarAngle = Number(snap.dataset.previewSnap);
+      const slider = this.root.querySelector("[data-preview-angle]");
+      if (slider) slider.value = String(this.avatarAngle);
+      this._syncCornerButtons();
+      return this.drawAvatar();
+    }
     const tryOn = t.closest("[data-try-on]");
     if (tryOn) { this.tryOn = this.tryOn === tryOn.dataset.tryOn ? null : tryOn.dataset.tryOn; return this.render(); }
     const lk = t.closest("[data-look]");
@@ -885,6 +994,25 @@ class App {
 
   async onChange(e) {
     const t = e.target;
+    if (t.hasAttribute("data-preview-motion-select")) {
+      this.avatarMotion = t.value || "idle";
+      for (const choice of this.root.querySelectorAll("[data-preview-motion]")) {
+        const on = choice.dataset.previewMotion === this.avatarMotion;
+        choice.classList.toggle("on", on);
+        choice.setAttribute("aria-pressed", String(on));
+      }
+      return this.drawAvatar();
+    }
+    if (t.hasAttribute("data-preview-expression")) {
+      this.avatarExprPreview = t.value || "";
+      if (t.value) this.avatarCloseup = true;
+      for (const choice of this.root.querySelectorAll("[data-preview-frame]")) {
+        const on = (choice.dataset.previewFrame === "face") === !!this.avatarCloseup;
+        choice.classList.toggle("on", on);
+        choice.setAttribute("aria-pressed", String(on));
+      }
+      return this.drawAvatar();
+    }
     if (t.dataset.lookChoice) {
       this.setAvatarChoice(t.dataset.lookChoice, t.value);
       if (t.dataset.lookChoice === "gender") {
@@ -913,6 +1041,7 @@ class App {
       this.drawAvatar();
     } else if (t.hasAttribute("data-preview-angle")) {
       this.avatarAngle = Number(t.value);
+      this._syncCornerButtons();
       this.drawAvatar();
     }
   }
