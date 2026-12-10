@@ -96,7 +96,7 @@ const RUN_FOOT_Y      = [  1.2,   0.0,   0.4,   4.2,  10.8,  15.8,  11.2,   5.2]
 const RUN_FOOT_PIT    = [-0.26,  0.04,  0.20,  0.54,  0.88,  1.05,  0.34, -0.16];
 const RUN_HIP_BOUNCE  = [ -0.4,  -2.9,  -0.3,   2.8,  -0.4,  -2.9,  -0.3,   2.8];
 
-const QUAD_CENTERS = {
+export const QUAD_CENTERS = {
   SE: -Math.PI / 4,
   SW:  Math.PI / 4,
   NW:  (3 * Math.PI) / 4,
@@ -116,13 +116,29 @@ export function isometricDirection(angle) {
 }
 
 /**
+ * The painted view for a facing, remembering the last one (`prev`): a colonist facing straight up
+ * or down the screen is right on the line between two views, so the view only changes once the
+ * facing is `margin` past that line. Without this, walking up or down the screen flipped between
+ * the two views (and the head with it) at every little change of direction.
+ */
+export const VIEW_MARGIN = 0.14;
+export function stickyDirection(angle, prev = null, margin = VIEW_MARGIN) {
+  const q = isometricDirection(angle);
+  if (!prev || prev === q || !(prev in QUAD_CENTERS)) return q;
+  let diff = Math.atan2(Math.sin(angle), Math.cos(angle)) - QUAD_CENTERS[prev];
+  while (diff > Math.PI) diff -= TAU;
+  while (diff < -Math.PI) diff += TAU;
+  return Math.abs(diff) <= Math.PI / 4 + margin ? prev : q;
+}
+
+/**
  * Map a continuous camera-relative yaw into a quadrant-coherent isometric projection yaw
  * when rendering 4-direction 2D turnaround artwork, so limbs never walk/sweep 45° off-axis
  * from the painted 3/4 head, torso, pelvis, and boots (e.g. at 0°, ±90°, or ±180°).
  */
-export function coherentIsometricAngle(rawAngle) {
+export function coherentIsometricAngle(rawAngle, quad = null) {
   const a = Math.atan2(Math.sin(rawAngle), Math.cos(rawAngle));
-  const q = isometricDirection(a);
+  const q = quad && quad in QUAD_CENTERS ? quad : isometricDirection(a);
   const center = QUAD_CENTERS[q];
   let diff = a - center;
   while (diff > Math.PI) diff -= TAU;
@@ -133,7 +149,9 @@ export function coherentIsometricAngle(rawAngle) {
 export function buildColonistRig(look = {}, pose = {}) {
   const female = look.gender === "female";
   const rawAngle = pose.angle ?? -Math.PI / 4;
-  const angle = pose.coherent2D ? coherentIsometricAngle(rawAngle) : rawAngle;
+  // the painted view: `pose.quad` is the view this colonist was last drawn in, if the caller keeps it
+  const torsoQuad = stickyDirection(rawAngle, pose.quad);
+  const angle = pose.coherent2D ? coherentIsometricAngle(rawAngle, torsoQuad) : rawAngle;
   const time = pose.time || 0;
   const act = pose.act || null;
   const moving = !!(pose.moving || act === "walk" || act === "run");
@@ -538,9 +556,10 @@ export function buildColonistRig(look = {}, pose = {}) {
     bounceY: moving ? Math.cos(lagPhase * 2) * (isRunning ? 1.5 : 0.6) : 0,
   };
 
-  // Use `rawAngle` for discrete quadrant selection so rotating across -90°, 0°, +90° switches cleanly!
-  const torsoQuad = isometricDirection(rawAngle);
-  const headQuad = isometricDirection(rawAngle + headYaw * 0.45);
+  // The head is drawn in the body's view while walking or running: the small sway of the head with
+  // each step would otherwise flip it to the other view whenever the colonist faces straight up or
+  // down the screen. Standing, a real turn of the head (looking around) can still change its view.
+  const headQuad = moving ? torsoQuad : stickyDirection(rawAngle + headYaw * 0.45, torsoQuad);
 
   return {
     female,

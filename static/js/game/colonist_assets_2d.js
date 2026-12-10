@@ -686,8 +686,8 @@ function buildFaceSculptSpec(baseHeadInfo, look, layerKind = "head") {
     }
   }
 
-  if (layerKind === "head" || layerKind === "glasses") {
-    // 6. Eye Spacing (rigid-core plateau shift keeping irises circular & aligning eyeglass lenses!)
+  if (layerKind === "head") {
+    // 6. Eye Spacing (rigid-core plateau shift keeping irises circular; glasses follow it in glassesFit)
     if (Math.abs(fEyes) > 1e-3) {
       plateaus.push(
         [eLx,       eLy, 6.2, 14.8, eyeDxL, 0.0],
@@ -1278,34 +1278,85 @@ function drawPart(ctx, sprite, worldX, worldY, scaleX, scaleY, rotRad = 0, flipX
  * Zero-shear affine 2D bone segment renderer mapping `(p) -> (p + end)` onto `p0 -> p1`
  * with exact endpoint meeting so forearms, hands, thighs, shins, and boots never detach.
  */
-function drawBone(ctx, sprite, p0, p1, baseS, flipX = false, widthMul = 1.0, customStart = null, customEndVec = null) {
-  if (!sprite) return;
-  const { canvas, info } = sprite;
-  const [px, py] = customStart || info.p;
-  const endVec = customEndVec || info.end;
-  if (!endVec) return;
-
+function boneFrame(sprite, p0, p1, baseS, flipX = false, customEndVec = null) {
+  const endVec = customEndVec || sprite?.info?.end;
+  if (!endVec) return null;
   const [ex, ey] = endVec;
   const fx = flipX ? -ex : ex;
-  const fy = ey;
-  const restPx = Math.hypot(fx, fy) || 1;
-  const restAng = Math.atan2(fy, fx);
-
+  const restPx = Math.hypot(fx, ey) || 1;
+  const restAng = Math.atan2(ey, fx);
   const dx = p1.x - p0.x;
   const dy = p1.y - p0.y;
   const tgtUnits = Math.hypot(dx, dy) || 0.01;
   const tgtAng = Math.atan2(dy, dx);
-
   const alongS = clamp(tgtUnits / (restPx * baseS), 0.45, 1.65) * baseS;
+  const ux = dx / tgtUnits, uy = dy / tgtUnits;
+  // where the piece's end point is actually drawn (the wrist, the knee...), and the turn that takes
+  // the piece from the way it is painted to the way it is drawn
+  const len = restPx * alongS;
+  return { restAng, tgtAng, alongS, ux, uy, rot: tgtAng - restAng, end: { x: p0.x + ux * len, y: p0.y + uy * len } };
+}
+
+function drawBone(ctx, sprite, p0, p1, baseS, flipX = false, widthMul = 1.0, customStart = null, customEndVec = null) {
+  if (!sprite) return null;
+  const { canvas, info } = sprite;
+  const [px, py] = customStart || info.p;
+  const f = boneFrame(sprite, p0, p1, baseS, flipX, customEndVec);
+  if (!f) return null;
   const perpS = baseS * widthMul;
 
   ctx.save();
   ctx.translate(p0.x, p0.y);
-  ctx.rotate(tgtAng);
-  ctx.scale(alongS, perpS);
-  ctx.rotate(-restAng);
+  ctx.rotate(f.tgtAng);
+  ctx.scale(f.alongS, perpS);
+  ctx.rotate(-f.restAng);
   if (flipX) ctx.scale(-1, 1);
   ctx.drawImage(canvas, -px, -py);
+  ctx.restore();
+  return f;
+}
+
+// A hand hangs from its forearm the way the two pieces are painted: it takes the forearm's turn,
+// is pinned at the middle of its wrist, and sits `tuck` units back up the forearm so the joint
+// never shows a gap.
+const FAR_ARM_OUT = 1.6;      // front views: the far shoulder moves this far out from its painted socket
+const HAND_S = 0.88;          // the hand's scale, in forearm scales (ARM_S)
+const HAND_TUCK_CUFF = 1.1;   // under a jacket cuff, the wrist starts this far up inside the sleeve
+const HAND_TUCK_BARE = 0.75;  // on a bare forearm, the hand overlaps the end of the forearm by this much
+const HAND_FEATHER = 6;       // painted rows at the top of the hand that fade into the forearm
+const featheredHands = new WeakMap();
+
+function featheredHand(sprite) {
+  if (!sprite) return null;
+  const hit = featheredHands.get(sprite.canvas);
+  if (hit) return hit;
+  const { canvas } = sprite;
+  const out = makeCanvas(canvas.width, canvas.height);
+  const g = out.getContext("2d");
+  if (!g) return sprite;
+  g.drawImage(canvas, 0, 0);
+  g.globalCompositeOperation = "destination-in";
+  const top = Math.max(0, sprite.info.p[1] - 3);
+  const grad = g.createLinearGradient(0, top, 0, top + HAND_FEATHER);
+  grad.addColorStop(0, "rgba(0,0,0,0)");
+  grad.addColorStop(1, "rgba(0,0,0,1)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  const entry = { canvas: out, info: sprite.info };
+  featheredHands.set(canvas, entry);
+  return entry;
+}
+
+function drawHandOnForearm(ctx, handSp, foreFrame, scale, tuck, flipX) {
+  if (!handSp || !foreFrame) return;
+  const x = foreFrame.end.x - foreFrame.ux * tuck;
+  const y = foreFrame.end.y - foreFrame.uy * tuck;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(foreFrame.rot);
+  if (flipX) ctx.scale(-1, 1);
+  ctx.scale(scale, scale);
+  ctx.drawImage(handSp.canvas, -handSp.info.p[0], -handSp.info.p[1]);
   ctx.restore();
 }
 
@@ -1544,6 +1595,103 @@ export function paintMakeup2D(dst, raw, w, h, pts, makeup, mul = [1, 1, 1]) {
 }
 
 /** The tinted face with her makeup painted in (cached), or the face itself for a plain face. */
+// ---------------------------------------------------------------------------------------------
+// Glasses. Each pair is painted once for every face, with its lenses closer together than the
+// painted eyes and the far lens higher, so they are fitted to the face they go on: each lens is
+// moved onto its eye (the middle of the iris, GLASSES_DROP lower), the bridge between them stretches
+// to take up the difference, and the temple arm swings so its end stays on top of the ear.
+// ---------------------------------------------------------------------------------------------
+
+const GLASSES_DROP = 1.0;   // the lens centre sits this far below the middle of the iris
+const GLASSES_PAD = [8, 6, 8, 16];  // room added round the piece (left, top, right, bottom) for the moves
+const EAR_TOP = 20.25;      // the ear piece's top, above its pivot
+
+const smooth01 = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+
+// How far a point of the painted glasses moves, by where it is across the frame (x relative to the
+// piece's pivot): the far lens moves with `dL`, the near lens with `dR`, the bridge between them
+// blends the two, and the temple arm blends from `dR` at its hinge to `dT` at its tip.
+export function glassesShift(x, fit) {
+  const { lensL, lensR, dL, dR, dT } = fit;
+  const a = lensL[0] + 6.0, b = lensR[0] - 7.5;
+  const hinge = lensR[0] + 12.5, tip = 31.0;
+  if (x <= hinge) {
+    const t = smooth01((x - a) / (b - a));
+    return [dL[0] + (dR[0] - dL[0]) * t, dL[1] + (dR[1] - dL[1]) * t];
+  }
+  const u = smooth01((x - hinge) / (tip - hinge));
+  return [dR[0] + (dT[0] - dR[0]) * u, dR[1] + (dT[1] - dR[1]) * u];
+}
+
+// The moves that put a pair of glasses (`glassInfo`) on a face (`headInfo`, relative to the same
+// anchor), with the ear where the ear sliders put it.
+export function glassesFit(glassInfo, headInfo, look = {}) {
+  if (!glassInfo?.lensL || !glassInfo?.lensR || !headInfo?.irisL || !headInfo?.irisR) return null;
+  // the eye-spacing slider moves the eyes apart (as in buildFaceSculptSpec), and the lenses with them
+  const fEyes = qSliderFactor(look.eyes);
+  const onEye = (iris, lens, eyeDx) => [iris[0] + eyeDx - lens[0], iris[1] + GLASSES_DROP - lens[1]];
+  const fPos = (clamp(Number(look.ear_position ?? 50), 0, 100) - 50) / 50;
+  const fSize = (clamp(Number(look.ear_size ?? 50), 0, 100) - 50) / 50;
+  const earDx = headInfo.ear ? headInfo.ear[0] - 22.9 : 0;
+  const dT = [earDx, -5.4 * fPos - EAR_TOP * 0.26 * fSize];
+  return {
+    lensL: glassInfo.lensL, lensR: glassInfo.lensR,
+    dL: onEye(headInfo.irisL, glassInfo.lensL, -2.3 * fEyes), dR: onEye(headInfo.irisR, glassInfo.lensR, 3.5 * fEyes), dT,
+  };
+}
+
+const fittedGlassesCache = new Map();
+
+function getFittedGlasses2D(glassSp, headInfo, look, cacheTag) {
+  const fit = glassesFit(glassSp?.info, headInfo, look);
+  if (!fit) return glassSp;
+  const ck = `${cacheTag}:${[...fit.dL, ...fit.dR, ...fit.dT].map((v) => v.toFixed(2)).join(":")}`;
+  const hit = fittedGlassesCache.get(ck);
+  if (hit) return hit;
+
+  const src = glassSp.canvas;
+  const sw = src.width, sh = src.height;
+  const sg = src.getContext("2d", { willReadFrequently: true });
+  if (!sg || typeof sg.getImageData !== "function") return glassSp;
+  const sd = sg.getImageData(0, 0, sw, sh).data;
+  const [pl, pt, pr, pb] = GLASSES_PAD;
+  const w = sw + pl + pr, h = sh + pt + pb;
+  const out = makeCanvas(w, h);
+  const og = out.getContext("2d");
+  if (!og) return glassSp;
+  const img = og.createImageData(w, h);
+  const d = img.data;
+  const [spx, spy] = glassSp.info.p;
+  const px = spx + pl, py = spy + pt;
+  // premultiplied bilinear sample of the painted glasses
+  const sample = (x, y, acc) => {
+    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+    acc[0] = acc[1] = acc[2] = acc[3] = 0;
+    for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) {
+      const xx = x0 + i, yy = y0 + j;
+      if (xx < 0 || yy < 0 || xx >= sw || yy >= sh) continue;
+      const wgt = (i ? fx : 1 - fx) * (j ? fy : 1 - fy);
+      const k = (yy * sw + xx) * 4, a = sd[k + 3] * wgt;
+      acc[0] += sd[k] * a; acc[1] += sd[k + 1] * a; acc[2] += sd[k + 2] * a; acc[3] += a;
+    }
+  };
+  const acc = [0, 0, 0, 0];
+  for (let x = 0; x < w; x++) {
+    const [dx, dy] = glassesShift(x + 0.5 - px, fit);
+    for (let y = 0; y < h; y++) {
+      sample(x - pl - dx, y - pt - dy, acc);
+      if (acc[3] <= 0) continue;
+      const k = (y * w + x) * 4;
+      d[k] = acc[0] / acc[3]; d[k + 1] = acc[1] / acc[3]; d[k + 2] = acc[2] / acc[3]; d[k + 3] = acc[3];
+    }
+  }
+  og.putImageData(img, 0, 0);
+  const entry = { canvas: out, info: { ...glassSp.info, p: [px, py] } };
+  fittedGlassesCache.set(ck, entry);
+  if (fittedGlassesCache.size > 48) fittedGlassesCache.delete(fittedGlassesCache.keys().next().value);
+  return entry;
+}
+
 function getMadeUpHead2D(baseSprite, headKey, makeup, cacheTag, mul) {
   if (!makeup || !baseSprite?.info?.eyeL) return baseSprite;
   const ck = `${cacheTag}:${makeup.shadow}:${makeup.liner}:${makeup.blush}:${makeup.lip}`;
@@ -1885,13 +2033,25 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
     };
   };
 
-  const farArm = snapArm(armsSorted[0], shFarSock);
+  // Seen from the front, the far shoulder sits at the far edge of the body, so the far arm hangs
+  // just outside it: a strip of sleeve shows along the body's far side and the hand comes out beside
+  // the hip, not from under the jacket's hem.
+  const farOut = isBackT ? 0 : FAR_ARM_OUT * tSx / TORSO_S * Math.sign(shFarSock.x - neckSock.x);
+  const farArm = snapArm(armsSorted[0], { x: shFarSock.x + farOut, y: shFarSock.y });
   const nearArm = snapArm(armsSorted[1], shNearSock);
   const workHand = farArm.side === 1 ? farArm.wrist : nearArm.wrist;
 
   const renderArm = (arm, isFar) => {
     const dk = (isFar ? 0.84 : 1.0) * envBright;
     const isRolled = topKind === "work-vest" || topKind === "overshirt";
+    // The arm pieces are painted as an arm on the right of the body, its sleeve hanging outward
+    // from the shoulder joint. An arm on the left of the body is drawn mirrored, so both arms hang
+    // outward from their shoulders (unmirrored, the far arm hung inside the body and only its hand
+    // showed, below the jacket's hem).
+    const flipA = arm.shoulder.x < neckSock.x;
+    const handKey = arm.gripping ? "hand_grip" : "hand_open";
+    const handSp = getTintedSprite2D("body", handKey, "skin", skin, null, null, dk, lightMode);
+    const handS = ARM_S * HAND_S * bScale;
 
     if (isRolled) {
       const fore = getTintedSprite2D("body", "arm_bare_fore", "skin", skin, null, null, dk, lightMode);
@@ -1899,19 +2059,18 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
       const upper = topKind === "overshirt"
         ? getTintedSprite2D("body", "arm_rolled_upper", "garment", jacketCol, null, null, dk, lightMode)
         : getTintedSprite2D("body", "arm_rolled_upper", null, null, null, null, dk, lightMode);
-      drawBone(ctx, fore, arm.elbow, arm.wrist, ARM_S * 0.92, flipT, bScale);
-      drawBone(ctx, upper, arm.shoulder, arm.elbow, ARM_S * 1.02, flipT, armWidthMul);
+      const foreFrame = drawBone(ctx, fore, arm.elbow, arm.wrist, ARM_S * 0.92, flipA, bScale);
+      // on a bare forearm the hand goes on top, its wrist fading into the forearm's skin
+      drawHandOnForearm(ctx, featheredHand(handSp), foreFrame, handS, HAND_TUCK_BARE, flipA);
+      drawBone(ctx, upper, arm.shoulder, arm.elbow, ARM_S * 1.02, flipA, armWidthMul);
     } else {
       const upper = getTintedSprite2D("body", "arm_jacket_upper", "garment", jacketCol, null, null, dk, lightMode);
       const fore = getTintedSprite2D("body", "arm_jacket_fore", "garment", jacketCol, null, null, dk, lightMode);
-      drawBone(ctx, upper, arm.shoulder, arm.elbow, ARM_S * 0.96, flipT, armWidthMul);
-      drawBone(ctx, fore, arm.elbow, arm.wrist, ARM_S * 0.92, flipT, bScale);
+      // the hand goes in first, so the jacket's cuff covers the wrist
+      drawHandOnForearm(ctx, handSp, boneFrame(fore, arm.elbow, arm.wrist, ARM_S * 0.92, flipA), handS, HAND_TUCK_CUFF, flipA);
+      drawBone(ctx, upper, arm.shoulder, arm.elbow, ARM_S * 0.96, flipA, armWidthMul);
+      drawBone(ctx, fore, arm.elbow, arm.wrist, ARM_S * 0.92, flipA, bScale);
     }
-
-    const handKey = arm.gripping ? "hand_grip" : "hand_open";
-    const handSp = getTintedSprite2D("body", handKey, "skin", skin, null, null, dk, lightMode);
-    const hAng = Math.atan2(arm.wrist.y - arm.elbow.y, arm.wrist.x - arm.elbow.x) - Math.PI / 2;
-    drawPart(ctx, handSp, arm.wrist.x, arm.wrist.y, ARM_S * 0.84 * bScale, ARM_S * 0.84 * bScale, hAng, flipT);
   };
 
   const renderLeg = (leg, isFar) => {
@@ -2112,9 +2271,12 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
     const gls = look.glasses || "none";
     if (gls !== "none") {
       const glassKey = `glasses_${gls}_SE`;
-      const baseGlass = getTintedSprite2D("heads", glassKey, null, null, null, null, envBright, lightMode);
+      const tinted = getTintedSprite2D("heads", glassKey, null, null, null, null, envBright, lightMode);
+      // fitted to this face's eyes and ears, then moved with the eye-spacing and nose sliders
+      const fitTag = `${glassKey}:${headKey}:${qDark}:${lightMode}`;
+      const baseGlass = baseHeadSE ? getFittedGlasses2D(tinted, activeHeadInfo || baseHeadSE.info, look, fitTag) : tinted;
       const { sprite: glassSp } = (baseGlass && baseHeadSE)
-        ? getSculptedFaceSprite2D(baseGlass, baseHeadSE.info, `${glassKey}:${lightMode}`, look, "glasses")
+        ? getSculptedFaceSprite2D(baseGlass, baseHeadSE.info, `${fitTag}:${(activeHeadInfo?.ear || []).join(",")}:${look.ear_position ?? 50}:${look.ear_size ?? 50}:${look.eyes ?? 50}`, look, "glasses")
         : { sprite: baseGlass };
       drawPart(ctx, glassSp, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot, flipH);
     }

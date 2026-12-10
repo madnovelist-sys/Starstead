@@ -1,4 +1,6 @@
-# Starstead 1.0 (alpha 62) · Hand-drawn
+# Starstead 1.0 (alpha 63) · Hand-drawn
+
+**New in alpha 63 (hands, arms and glasses that fit).** Hands now hang from the middle of the wrist and turn with the forearm, instead of sticking out sideways from the edge of the arm. Under a jacket the hand comes out of the cuff, and on a bare arm the wrist runs smoothly into the hand without a pale notch. The far arm now comes out of the shoulder at the side of the body; before, it hid inside the jacket and only its hand poked out below the hem. **Glasses** now sit on the eyes on every face: each lens is centred on its eye, the frame stretches to fit, and the arm still reaches the ear when you move the ear or eye-spacing sliders. Walking straight up or down the screen, colonists no longer flick their head from side to side with every step.
 
 **New in alpha 62 (tidier faces).** Eye colour now goes on the eyes themselves. Before, it landed on the eyelid as little coloured dashes above the eye, and the eye underneath stayed brown. The old smudge between the eyebrows and the leftover brow shadows above the eyelids are gone, and every eyebrow shape has neat, rounded or tapered ends. **Mouth shape** now turns the corners of the mouth up or down evenly, without the lopsided, wavy frown, and **Lip thickness** makes the lips thinner or fuller while keeping them closed. At the top of the slider they no longer show a dark band that looked like an open mouth. From behind, every colonist shows one ear, and it follows the three ear sliders.
 

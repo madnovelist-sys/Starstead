@@ -1,6 +1,7 @@
 // Grounded illustrations share the map's depth and camera, including during a turn.
 import * as THREE from "../vendor/three.min.js";
 import { CEL_HEIGHT, COLONIST_HEIGHT, colonistAssetsReady, drawColonist, walkFrame } from "./colonist.js";
+import { stickyDirection } from "./colonist_motion_2d.js";
 
 const UNIT = COLONIST_HEIGHT / CEL_HEIGHT;
 const CEL_WIDTH = 112, CEL_BOTTOM = 10, CARD_HEIGHT = 150;
@@ -153,6 +154,9 @@ export class IllustratedColonist {
 
     const rel = Math.atan2(Math.sin(this.yaw - yaw), Math.cos(this.yaw - yaw));
     const qAngle = Math.round(rel * 36) / 36;
+    // the painted view (front-left, front-right, back-left, back-right) only changes once the facing
+    // is clearly past the line between two views, so walking up or down the screen doesn't flicker
+    this.quad = stickyDirection(qAngle, this.quad);
     const isRunning = !!(data.moving && data.slow === false);
     const qPhase = data.moving ? Math.round(((data.phase || 0) % (Math.PI * 2)) * 24) / 24 : null;
     const frame = walkFrame(data.phase);
@@ -170,7 +174,7 @@ export class IllustratedColonist {
       Math.round(((dx * sin + dz * cos) * Math.tan(pitch) - data.reach.h) / UNIT),
     ] : null;
     const look = JSON.stringify(data.look || {});
-    const key = JSON.stringify([colonistAssetsReady(), look, data.moving ? qPhase : null, isRunning, qAngle, data.act, qTime, reach]);
+    const key = JSON.stringify([colonistAssetsReady(), look, data.moving ? qPhase : null, isRunning, qAngle, this.quad, data.act, qTime, reach]);
     if (key !== this.key) {
       this.key = key;
       const ctx = this.ctx;
@@ -183,6 +187,7 @@ export class IllustratedColonist {
         phase: qPhase ?? undefined,
         frame,
         angle: qAngle,
+        quad: this.quad,
         act: data.act,
         time: qTime,
         reach,
