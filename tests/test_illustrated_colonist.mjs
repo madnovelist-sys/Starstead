@@ -589,12 +589,12 @@ test("Alpha 60 regression: modular SE/NW ears, 6 hand-illustrated eyebrow pairs,
       assert.equal(new Set([t0, t50, t100]).size, 3, `Expected slider '${slider}' (0, 50, 100) to produce 3 distinct 2D raster renders`);
     }
 
-    // From behind, the ear is the one painted on the back-of-head art (alpha 61): those heads
-    // still have their ears, so a separate ear piece over them showed two ears.
+    // From behind, the ear is its own piece too (the back-of-head art has none), so the ear
+    // sliders show there as well.
     for (const earSlider of ["ear_position", "ear_shape", "ear_size"]) {
       const r0   = captureRasterTrace({ gender: "female", style: "bun", [earSlider]: 0 },   { angle: (3 * Math.PI) / 4, closeup: true });
       const r100 = captureRasterTrace({ gender: "female", style: "bun", [earSlider]: 100 }, { angle: (3 * Math.PI) / 4, closeup: true });
-      assert.equal(r0, r100, `Expected the rear view to keep its painted ear whatever '${earSlider}' is`);
+      assert.notEqual(r0, r100, `Expected the rear view's ear to follow '${earSlider}'`);
     }
   } finally {
     globalThis.document = SavedDoc;

@@ -1,4 +1,6 @@
-# Starstead 1.0 (alpha 61) · Hand-drawn
+# Starstead 1.0 (alpha 62) · Hand-drawn
+
+**New in alpha 62 (tidier faces).** Eye colour now goes on the eyes themselves. Before, it landed on the eyelid as little coloured dashes above the eye, and the eye underneath stayed brown. The old smudge between the eyebrows and the leftover brow shadows above the eyelids are gone, and every eyebrow shape has neat, rounded or tapered ends. **Mouth shape** now turns the corners of the mouth up or down evenly, without the lopsided, wavy frown, and **Lip thickness** makes the lips thinner or fuller while keeping them closed. At the top of the slider they no longer show a dark band that looked like an open mouth. From behind, every colonist shows one ear, and it follows the three ear sliders.
 
 **New in alpha 61 (face sliders that change the face).** On **Me → Appearance**, the face sliders now really reshape the painted face: **Face width**, **Face length**, **Jaw width**, **Nose profile**, **Nose width**, **Eye spacing**, **Brow height**, **Mouth shape** and **Lip thickness**, and the three ear sliders, **Ear position**, **Ear shape** and **Ear size**. Before, most of them barely changed anything. Eyebrows are now painted in your hair colour for every eyebrow shape, instead of thin pen lines over the face, and ears are pieces of their own, so they can change size and shape. Makeup moves with the sliders: lipstick follows the lips, and eyeshadow and eyeliner follow the eyes. **Height** has a little more range.
 

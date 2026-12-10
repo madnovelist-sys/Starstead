@@ -326,6 +326,23 @@ function faceSliderTag(look) {
   return FACE_SLIDERS.map((k) => qSliderFactor(look[k])).join(",");
 }
 
+// How much of the eye colour a head pixel takes: inside an iris's circle and between its lids,
+// but not the lash-black lash line and pupil, and not the eye whites (bright and grey).
+export function irisWeight(px, py, lum, sat, irises) {
+  for (const [cx, cy, rad, top, bot] of irises) {
+    const disc = clamp(rad + 0.5 - Math.hypot(px - cx, py - cy), 0, 1);
+    if (disc <= 0) continue;
+    const lids = clamp(bot + 0.5 - py, 0, 1) * clamp(py - top + 0.5, 0, 1);
+    const dark = clamp((lum - 30) / 16, 0, 1);
+    const white = clamp((lum - 135) / 25, 0, 1) * clamp((0.33 - sat) / 0.08, 0, 1);
+    return disc * lids * dark * (1 - white);
+  }
+  return 0;
+}
+
+// Hairstyles that leave the ear showing from behind (the ear is drawn over the hair).
+const EAR_UNCOVERED_NW = new Set(["bald", "shaved", "undercut", "cropped", "short", "braid", "bun", "tied-back"]);
+
 export function selectEarShapeKey(earShapeVal) {
   const v = clamp(Number(earShapeVal ?? 50), 0, 100);
   if (v <= 35) return "round";
@@ -393,12 +410,11 @@ export function getTintedSprite2D(
     }
 
     const [tr, tg, tb] = colorHex ? hexToRgb(colorHex) : [255, 255, 255];
-    const hasIris = !!(irisHex && info.eyeL && info.eyeR);
+    // the painted irises, measured on the art (irisL/irisR: centre, radius, upper and lower lid)
+    const hasIris = !!(irisHex && info.irisL && info.irisR);
     const [irR, irG, irB] = hasIris ? hexToRgb(irisHex) : [0, 0, 0];
-    const exL = hasIris ? info.p[0] + info.eyeL[0] : -999;
-    const eyL = hasIris ? info.p[1] + info.eyeL[1] : -999;
-    const exR = hasIris ? info.p[0] + info.eyeR[0] : -999;
-    const eyR = hasIris ? info.p[1] + info.eyeR[1] : -999;
+    const irises = hasIris ? [info.irisL, info.irisR].map(([x, y, rad, top, bot]) =>
+      [info.p[0] + x, info.p[1] + y, rad, info.p[1] + top, info.p[1] + bot]) : [];
 
     const cloth = (tintMode === "garment" || tintMode === "trousers") && colorHex
       ? clothTone(d, maskWeights, tintMode === "trousers" ? TROUSER_VALUE : GARMENT_VALUE, colorHex)
@@ -456,16 +472,13 @@ export function getTintedSprite2D(
         og = sg * (1 - keep) + gr * keep;
         ob = sb * (1 - keep) + b * keep;
 
-        if (hasIris && lum >= 42.0 && lum <= 172.0) {
-          const px = pIdx % sw;
-          const py = (pIdx / sw) | 0;
-          const dL = (px - exL) * (px - exL) + (py - eyL) * (py - eyL);
-          const dR = (px - exR) * (px - exR) + (py - eyR) * (py - eyR);
-          if (dL <= 30.0 || dR <= 30.0) {
+        if (hasIris) {
+          const w = irisWeight(pIdx % sw, (pIdx / sw) | 0, lum, maxC > 0 ? chroma / maxC : 0, irises);
+          if (w > 0) {
             const iNL = clamp(lum / 105.0, 0.35, 1.45);
-            or = irR * iNL;
-            og = irG * iNL;
-            ob = irB * iNL;
+            or += (irR * iNL - or) * w;
+            og += (irG * iNL - og) * w;
+            ob += (irB * iNL - ob) * w;
           }
         }
       } else if (cloth) {
@@ -539,6 +552,48 @@ export function getTintedSprite2D(
  *   `face_width`, `face_length`, `jaw`, `nose`, `nose_width`, `eyes`, `brow_height`, `mouth_shape`, `lip_thickness`.
  * Preserves circular irises/pupils, hairline crown seating, and neck-in-collar seating!
  */
+// Mouth shape and lip thickness (mouthWarp), in sprite pixels at 0 or 100 on the slider.
+const MOUTH_SMILE = 3.6;      // how far the corners rise (100) or fall (0); the middle stays
+const MOUTH_SPREAD = 0.45;    // past the corners, in half mouth-widths, where the bend fades out
+const MOUTH_REACH = 8.5;      // how far above and below the mouth line the bend carries
+const LIP_UPPER = 1.8, LIP_LOWER = 2.2;            // how far each lip's outer edge moves
+const LIP_UPPER_BODY = 5.5, LIP_LOWER_BODY = 6.5;  // the lip heights over which they grow
+const LIP_FLAT = 1.0;         // either side of the mouth line nothing stretches (the lips stay closed)
+const LIP_FADE = 6.0;         // the skin past each lip that takes up the move
+
+const smoothstep01 = (t) => {
+  const c = clamp(t, 0, 1);
+  return c * c * (3 - 2 * c);
+};
+
+function mouthLineY(x, m) {
+  if (x <= m.xM) return m.yL + (m.yM - m.yL) * clamp((x - m.xL) / Math.max(1, m.xM - m.xL), 0, 1);
+  return m.yM + (m.yR - m.yM) * clamp((x - m.xM) / Math.max(1, m.xR - m.xM), 0, 1);
+}
+
+// The vertical move (backward-mapped, like the kernels) for one pixel of the mouth bend. Every
+// slope stays well under 1, so the paint is never folded back on itself.
+export function mouthWarp(x, y, m) {
+  const xc = (m.xL + m.xR) * 0.5, hw = Math.max(1, (m.xR - m.xL) * 0.5);
+  const au = Math.abs((x - xc) / hw);
+  if (au > 1 + MOUTH_SPREAD) return 0;
+  const d = y - mouthLineY(x, m); // > 0 below the line
+  let dy = 0;
+  if (m.smile) {
+    const along = au <= 1 ? au * au : 1 - smoothstep01((au - 1) / MOUTH_SPREAD);
+    dy -= m.smile * along * Math.exp(-((d / MOUTH_REACH) ** 2));
+  }
+  if ((m.upper || m.lower) && au < 1) {
+    const a = Math.abs(d) - LIP_FLAT;
+    if (a > 0) {
+      const body = d < 0 ? LIP_UPPER_BODY : LIP_LOWER_BODY;
+      const prof = a < body ? smoothstep01(a / body) : 1 - smoothstep01((a - body) / LIP_FADE);
+      dy += (d < 0 ? -m.upper : m.lower) * Math.pow(1 - au * au, 0.7) * prof;
+    }
+  }
+  return dy;
+}
+
 function buildFaceSculptSpec(baseHeadInfo, look, layerKind = "head") {
   const fFaceW = qSliderFactor(look.face_width);
   const fFaceL = qSliderFactor(look.face_length);
@@ -577,7 +632,7 @@ function buildFaceSculptSpec(baseHeadInfo, look, layerKind = "head") {
   };
 
   if (isNeutral) {
-    return { isNeutral: true, keyStr, updatedInfo, kernels: [], plateaus: [], ellipses: [], neckGateY: py0 - 11.0 };
+    return { isNeutral: true, keyStr, updatedInfo, kernels: [], plateaus: [], ellipses: [], mouths: [], neckGateY: py0 - 11.0 };
   }
 
   // `kernels`: [cx, cy, rad, kdx, kdy, minYGate]
@@ -586,6 +641,8 @@ function buildFaceSculptSpec(baseHeadInfo, look, layerKind = "head") {
   const plateaus = [];
   // `ellipses` (anisotropic upper/lower lip cushion sculpt): [cx, cy, rx, ry, kdx, kdy]
   const ellipses = [];
+  // `mouths`: mouth shape and lip thickness along the measured mouth line (mouthWarp)
+  const mouths = [];
 
   if (layerKind === "head" || layerKind === "beard") {
     // 1. Face Width (zygomatic cheekbones & midface fullness below temple hairline)
@@ -612,22 +669,20 @@ function buildFaceSculptSpec(baseHeadInfo, look, layerKind = "head") {
       );
     }
 
-    // 4. Resting Mouth Shape (downturned serious corners <-> upturned gentle resting smile corners)
-    if (Math.abs(fMouth) > 1e-3) {
-      kernels.push(
-        [mx0 - 8.4,  myEff + 0.8, 12.5, -0.8 * fMouth, -3.3 * fMouth, eyeY + 18.0],
-        [mx0 + 11.8, myEff + 0.6, 14.8,  1.3 * fMouth, -4.1 * fMouth, eyeY + 18.0],
-        [mx0 + 1.0,  myEff + 0.8,  8.8,  0.0,           0.9 * fMouth, eyeY + 18.0],
-      );
-    }
-
-    // 5. Lip Thickness (independent upper & lower vermilion fullness; clears beard mouth aperture too!)
-    if (Math.abs(fLip) > 1e-3) {
+    // 4–5. Mouth shape (corners down at 0, up at 100) and lip thickness, both bent along the line
+    // between the lips as measured on each head (mouthLine: left corner, middle, right corner).
+    // The line itself is never stretched, so the lips stay closed.
+    if ((Math.abs(fMouth) > 1e-3 || Math.abs(fLip) > 1e-3) && baseHeadInfo.mouthLine) {
       const kMul = layerKind === "beard" ? 0.82 : 1.0;
-      ellipses.push(
-        [mx0 + 1.2, myEff - 2.6, 13.5, 6.5, 0.0, -2.75 * fLip * kMul],
-        [mx0 + 1.5, myEff + 3.3, 14.0, 7.2, 0.0,  3.20 * fLip * kMul],
-      );
+      const [[xL, yL], [xM, yM], [xR, yR]] = baseHeadInfo.mouthLine;
+      mouths.push({
+        xL: px0 + xL, yL: py0 + yL + mouthDy,
+        xM: px0 + xM, yM: py0 + yM + mouthDy,
+        xR: px0 + xR, yR: py0 + yR + mouthDy,
+        smile: MOUTH_SMILE * fMouth,
+        upper: LIP_UPPER * fLip * kMul,
+        lower: LIP_LOWER * fLip * kMul,
+      });
     }
   }
 
@@ -689,6 +744,7 @@ function buildFaceSculptSpec(baseHeadInfo, look, layerKind = "head") {
     kernels,
     plateaus,
     ellipses,
+    mouths,
     neckGateY: py0 - 10.5,
     shading: layerKind === "head" ? {
       fNose, fLip, fJaw,
@@ -708,7 +764,7 @@ function getSculptedFaceSprite2D(baseSprite, baseHeadInfo, cacheTag, look, layer
     return { sprite: baseSprite, headInfo: baseHeadInfo };
   }
   const spec = buildFaceSculptSpec(baseHeadInfo, look, layerKind);
-  if (spec.isNeutral || (spec.kernels.length === 0 && spec.plateaus.length === 0 && spec.ellipses.length === 0)) {
+  if (spec.isNeutral || (spec.kernels.length === 0 && spec.plateaus.length === 0 && spec.ellipses.length === 0 && spec.mouths.length === 0)) {
     return { sprite: baseSprite, headInfo: spec.updatedInfo };
   }
 
@@ -759,6 +815,15 @@ function getSculptedFaceSprite2D(baseSprite, baseHeadInfo, cacheTag, look, layer
     maxX = Math.max(maxX, Math.ceil(x + rx + 2));
     maxY = Math.max(maxY, Math.ceil(y + ry + 2));
     return [x, y, rx, ry, kdx, kdy];
+  });
+  const mList = spec.mouths.map((mo) => {
+    const s = { ...mo, xL: mo.xL + offX, xM: mo.xM + offX, xR: mo.xR + offX, yL: mo.yL + offY, yM: mo.yM + offY, yR: mo.yR + offY };
+    const reach = (s.xR - s.xL) * 0.5 * (1 + MOUTH_SPREAD);
+    minX = Math.min(minX, Math.floor((s.xL + s.xR) * 0.5 - reach - 2));
+    maxX = Math.max(maxX, Math.ceil((s.xL + s.xR) * 0.5 + reach + 2));
+    minY = Math.min(minY, Math.floor(Math.min(s.yL, s.yM, s.yR) - 18));
+    maxY = Math.max(maxY, Math.ceil(Math.max(s.yL, s.yM, s.yR) + 18));
+    return s;
   });
 
   minX = clamp(minX, 0, w - 1);
@@ -818,6 +883,8 @@ function getSculptedFaceSprite2D(baseSprite, baseHeadInfo, cacheTag, look, layer
           dy += wt * kdy;
         }
       }
+
+      for (let mo = 0; mo < mList.length; mo++) dy += mouthWarp(x, y, mList[mo]);
 
       dx *= neckGuard;
       dy *= neckGuard;
@@ -1948,9 +2015,13 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
   if (isBackH) {
     const headNW = getTintedSprite2D("heads", `head_${gender}_NW`, "skin", skin, null, null, envBright, lightMode);
     drawPart(ctx, headNW, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot, flipH);
-    // From behind, the ear is the one painted on the back-of-head art. Those heads still have
-    // their ears painted in, so drawing the separate ear piece as well showed two ears; the ear
-    // sliders show from the front until the back heads are repainted without ears.
+
+    // The back-of-head art has no ears: the ear is its own piece, under hair that covers the
+    // ears and over hair that leaves them showing.
+    const earUncoveredNW = EAR_UNCOVERED_NW.has(style);
+    if (!earUncoveredNW) {
+      drawModularEarLayer(ctx, headNW?.info, look, headAnchor, headScaleXY, headRot, flipH, true, skin, envBright, lightMode);
+    }
 
     drawPart(ctx, torsoSprite, waistX, waistY, tSx, tSy, torsoRot, flipT);
 
@@ -1963,6 +2034,10 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
       const nwHairKey = style === "shaved" ? "hair_shaved_NW" : `hair_${style}_NW`;
       const hairNW = getTintedSprite2D("hair", nwHairKey, "hair", hairCol, null, null, envBright, lightMode);
       drawPart(ctx, hairNW, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot + lagRot * 0.06, flipH);
+    }
+
+    if (earUncoveredNW) {
+      drawModularEarLayer(ctx, headNW?.info, look, headAnchor, headScaleXY, headRot, flipH, true, skin, envBright, lightMode);
     }
 
     if (look.cosmetic === "hat") {
