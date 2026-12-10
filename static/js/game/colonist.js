@@ -1304,7 +1304,7 @@ export function drawColonist(ctx, look = {}, pose = {}) {
 export function paintColonist(canvas, look, angle = 0, closeup = false, motion = null) {
   const ctx = canvas.getContext("2d");
   const w = canvas.width, h = canvas.height;
-  const heightScale = 1.0 + (((look?.height) ?? 50) - 50) * 0.0012;
+  const heightScale = 1.0 + (((look?.height) ?? 50) - 50) * 0.0022;
   const scale = closeup ? Math.min(w, h) / 34.5 : h / 154;
 
   ctx.clearRect(0, 0, w, h);

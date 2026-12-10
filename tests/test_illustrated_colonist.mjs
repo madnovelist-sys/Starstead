@@ -444,3 +444,160 @@ test("Alpha 59 regression: Bun front/rear sprites have compact decontaminated bo
   assert.ok(bunFront.p[0] <= 86, `Expected detached far-left strand removed from hair_bun_front_SE (px=${bunFront.p[0]})`);
   assert.ok(bunRear.p[0] <= 46, `Expected detached far-left wisps removed from hair_bun_rear_SE (px=${bunRear.p[0]})`);
 });
+
+test("Alpha 60 regression: modular SE/NW ears, 6 hand-illustrated eyebrow pairs, and all 16 sliders functional in 2D raster compositor", () => {
+  // 1. Verify modular SE/NW ears, 6 L/R eyebrow pairs, nose/lip feature entries, and head ear anchors in manifest
+  for (const sh of ["round", "classic", "tapered"]) {
+    assert.ok(COLONIST_2D_MANIFEST.heads[`ear_${sh}_SE`], `Missing ear_${sh}_SE`);
+    assert.ok(COLONIST_2D_MANIFEST.heads[`ear_${sh}_NW`], `Missing ear_${sh}_NW`);
+  }
+  for (const br of ["soft", "straight", "arched", "angled", "bushy", "fine"]) {
+    assert.ok(COLONIST_2D_MANIFEST.heads[`browL_${br}_SE`], `Missing browL_${br}_SE`);
+    assert.ok(COLONIST_2D_MANIFEST.heads[`browR_${br}_SE`], `Missing browR_${br}_SE`);
+  }
+  for (const g of ["female", "male"]) {
+    for (const p of ["classic", "angular", "soft", "broad"]) {
+      assert.ok(Array.isArray(COLONIST_2D_MANIFEST.heads[`head_${g}_${p}_SE`]?.ear), `Missing ear anchor on head_${g}_${p}_SE`);
+    }
+    assert.ok(Array.isArray(COLONIST_2D_MANIFEST.heads[`head_${g}_NW`]?.ear), `Missing ear anchor on head_${g}_NW`);
+  }
+
+  // 2. Verify every single one of the 16 sliders (0 vs 50 vs 100) produces distinct output in the live 2D raster pipeline
+  const SavedDoc = globalThis.document;
+  const SavedImg = globalThis.Image;
+
+  const makePixelCanvas = (w = 240, h = 285) => {
+    const buf = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        buf[i]     = (x * 7 + y * 3) & 255;
+        buf[i + 1] = (x * 5 + y * 11) & 255;
+        buf[i + 2] = (x * 13 + y * 2) & 255;
+        buf[i + 3] = 255;
+      }
+    }
+    return {
+      _w: w,
+      _h: h,
+      buf,
+      get width() { return this._w; },
+      set width(v) { this._w = Math.max(1, v | 0); this.buf = new Uint8ClampedArray(this._w * this._h * 4); },
+      get height() { return this._h; },
+      set height(v) { this._h = Math.max(1, v | 0); this.buf = new Uint8ClampedArray(this._w * this._h * 4); },
+      setAttribute() {},
+      getContext() {
+        const self = this;
+        return {
+          drawImage(src, sx = 0, sy = 0, sw = 8, sh = 8, dx = 0, dy = 0) {
+            const sBuf = src?.buf;
+            const sW = src?.width || 32;
+            const maxY = Math.min(sh, self._h - dy);
+            const maxX = Math.min(sw, self._w - dx);
+            for (let y = 0; y < maxY; y++) {
+              for (let x = 0; x < maxX; x++) {
+                const di = ((dy + y) * self._w + (dx + x)) * 4;
+                if (sBuf) {
+                  const si = (((sy + y) * sW + (sx + x)) * 4) % Math.max(4, sBuf.length - 4);
+                  self.buf[di] = sBuf[si]; self.buf[di + 1] = sBuf[si + 1]; self.buf[di + 2] = sBuf[si + 2]; self.buf[di + 3] = 255;
+                } else {
+                  self.buf[di] = (x * 17 + y * 9) & 255; self.buf[di + 1] = 140; self.buf[di + 2] = 110; self.buf[di + 3] = 255;
+                }
+              }
+            }
+          },
+          getImageData(_x, _y, iw, ih) {
+            if (self.buf.length === iw * ih * 4) return { data: new Uint8ClampedArray(self.buf) };
+            const d = new Uint8ClampedArray(iw * ih * 4);
+            d.set(self.buf.subarray(0, Math.min(d.length, self.buf.length)));
+            return { data: d };
+          },
+          createImageData(iw, ih) { return { data: new Uint8ClampedArray(iw * ih * 4) }; },
+          putImageData(img) { self.buf = new Uint8ClampedArray(img.data); },
+        };
+      },
+    };
+  };
+
+  const captureRasterTrace = (look, pose) => {
+    const trace = [];
+    const hashBuf = (b) => {
+      let h = 2166136261 >>> 0;
+      const step = Math.max(1, Math.floor(b.length / 4096));
+      for (let i = 0; i < b.length; i += step) {
+        h ^= b[i];
+        h = Math.imul(h, 16777619) >>> 0;
+      }
+      // Also mix full sum so localized nose/lip/eye pixel warps always register!
+      let sum = 0;
+      for (let i = 0; i < b.length; i += 4) sum = (sum + b[i] * 3 + b[i + 1] * 5 + b[i + 2] * 7 + (i & 31)) >>> 0;
+      return `${h.toString(16)}_${sum.toString(16)}`;
+    };
+    const ctx = {
+      globalAlpha: 1,
+      save() { trace.push("S"); },
+      restore() { trace.push("R"); },
+      translate(x, y) { trace.push(`T:${x.toFixed(3)},${y.toFixed(3)}`); },
+      rotate(r) { trace.push(`Rot:${r.toFixed(4)}`); },
+      scale(sx, sy) { trace.push(`Sc:${sx.toFixed(4)},${sy.toFixed(4)}`); },
+      beginPath() {},
+      rect() {},
+      clip() {},
+      moveTo(x, y) { trace.push(`M:${x.toFixed(2)},${y.toFixed(2)}`); },
+      lineTo(x, y) { trace.push(`L:${x.toFixed(2)},${y.toFixed(2)}`); },
+      quadraticCurveTo(cx, cy, x, y) { trace.push(`Q:${cx.toFixed(2)},${cy.toFixed(2)},${x.toFixed(2)},${y.toFixed(2)}`); },
+      arc() {},
+      ellipse(x, y, rx, ry) { trace.push(`E:${x.toFixed(2)},${y.toFixed(2)},${rx.toFixed(2)},${ry.toFixed(2)}`); },
+      fill() {},
+      stroke() {},
+      createRadialGradient() { return { addColorStop() {} }; },
+      drawImage(surf, dx, dy) {
+        trace.push(`Img:${dx.toFixed(2)},${dy.toFixed(2)}:${surf?.buf ? hashBuf(surf.buf) : "none"}`);
+      },
+    };
+    drawColonist(ctx, look, pose);
+    return trace.join("|");
+  };
+
+  try {
+    globalThis.document = {
+      hidden: false,
+      addEventListener() {},
+      createElement(tag) { return tag === "canvas" ? makePixelCanvas(1, 1) : {}; },
+    };
+    globalThis.Image = class {
+      set src(_u) {
+        this.width = 1900;
+        this.height = 800;
+        this.buf = makePixelCanvas(1900, 800).buf;
+        if (this.onload) this.onload();
+      }
+    };
+    loadColonistAssets2D();
+
+    const ALL_16_SLIDERS = [
+      "height", "build", "shoulders", "hips",
+      "face_width", "face_length", "jaw", "nose", "nose_width",
+      "eyes", "brow_height", "mouth_shape", "lip_thickness",
+      "ear_position", "ear_shape", "ear_size",
+    ];
+    for (const slider of ALL_16_SLIDERS) {
+      const base = { gender: "male", style: "short", facial_hair: "short-beard", glasses: "round", scar: "brow" };
+      const t0   = captureRasterTrace({ ...base, [slider]: 0 },   { angle: -Math.PI / 4, closeup: true });
+      const t50  = captureRasterTrace({ ...base, [slider]: 50 },  { angle: -Math.PI / 4, closeup: true });
+      const t100 = captureRasterTrace({ ...base, [slider]: 100 }, { angle: -Math.PI / 4, closeup: true });
+      assert.equal(new Set([t0, t50, t100]).size, 3, `Expected slider '${slider}' (0, 50, 100) to produce 3 distinct 2D raster renders`);
+    }
+
+    // From behind, the ear is the one painted on the back-of-head art (alpha 61): those heads
+    // still have their ears, so a separate ear piece over them showed two ears.
+    for (const earSlider of ["ear_position", "ear_shape", "ear_size"]) {
+      const r0   = captureRasterTrace({ gender: "female", style: "bun", [earSlider]: 0 },   { angle: (3 * Math.PI) / 4, closeup: true });
+      const r100 = captureRasterTrace({ gender: "female", style: "bun", [earSlider]: 100 }, { angle: (3 * Math.PI) / 4, closeup: true });
+      assert.equal(r0, r100, `Expected the rear view to keep its painted ear whatever '${earSlider}' is`);
+    }
+  } finally {
+    globalThis.document = SavedDoc;
+    globalThis.Image = SavedImg;
+  }
+});

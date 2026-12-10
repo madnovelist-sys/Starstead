@@ -257,7 +257,7 @@ export class AvatarPreview {
     const { w, h, dpr } = this;
     const angleRad = (this.angle ?? -45) * Math.PI / 180;
     const look = this.look || {};
-    const heightScale = 1.0 + ((look.height ?? 50) - 50) * 0.0012;
+    const heightScale = 1.0 + ((look.height ?? 50) - 50) * 0.0022;
     const lightMode = this.lighting || "daylight";
 
     ctx.save();
@@ -347,7 +347,7 @@ export function paintPortrait(canvas, look) {
     g.fillStyle = bg;
     g.fillRect(0, 0, size, size);
 
-    const heightScale = 1.0 + (((look?.height) ?? 50) - 50) * 0.0012;
+    const heightScale = 1.0 + (((look?.height) ?? 50) - 50) * 0.0022;
     const scale = size / 35.0;
     g.save();
     g.translate(size * 0.5, size * 0.555 + 109.8 * heightScale * scale);

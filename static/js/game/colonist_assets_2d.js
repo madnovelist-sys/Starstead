@@ -1,10 +1,13 @@
-// Asset-Based Layered 2D Illustrated Character Compositor for Starstead (Alpha 56).
+// Asset-Based Layered 2D Illustrated Character Compositor for Starstead (Alpha 60).
 // Assembles, customizes, animates, and renders high-resolution hand-illustrated raster character
 // assets (`heads-atlas.png`, `hair-atlas.png`, `body-atlas.png`) across 4 isometric directions
-// (`SE`, `SW`, `NW`, `NE`), 14 animations, 14 hairstyles, 4 facial structure presets, non-mirrored
-// scars, centered low-cheek facial hair, local anatomical face-mesh expression warping, selective
-// mask garment tinting, front collar/lapel neck occlusion, trouser-cuff & tucked-riding-boot
-// layering, responsive body sliders (Height, Build, Shoulders, Hips), and time-of-day lighting.
+// (`SE`, `SW`, `NW`, `NE`), 14 animations, 14 hairstyles, 4 facial structure presets, modular
+// hand-illustrated SE/NW ears & 6 eyebrow styles, full 16-slider anatomical customization
+// (Height, Build, Shoulders, Hips, Face width, Face length, Jaw width, Nose profile, Nose width,
+// Eye spacing, Brow height, Mouth shape, Lip thickness, Ear position, Ear shape, Ear size),
+// non-mirrored scars, centered low-cheek facial hair, local face-mesh expression warping,
+// selective mask garment tinting, front collar/lapel neck occlusion, trouser-cuff & tucked-riding-boot
+// layering, and time-of-day lighting.
 
 import { COLONIST_2D_MANIFEST } from "./colonist_manifest_2d.js";
 import { faceOption } from "./face_options.js";
@@ -46,9 +49,11 @@ let loadStarted = false;
 let assetsLoaded = false;
 const readyListeners = new Set();
 const spriteCache = new Map();
+const sculptedHeadCache = new Map();
 const warpedHeadCache = new Map();
-const MAX_CACHE = 420;
-const MAX_WARP_CACHE = 160;
+const MAX_CACHE = 460;
+const MAX_SCULPT_CACHE = 220;
+const MAX_WARP_CACHE = 180;
 
 export function colonistAssetsReady() {
   return assetsLoaded;
@@ -310,6 +315,24 @@ export function clothTone(d, weights, value, colorHex) {
   };
 }
 
+function qSliderFactor(val) {
+  const v = clamp(Number(val ?? 50), 0, 100);
+  return Math.round((v - 50) / 2) / 25; // Quantized [-1 .. +1] in 2-point increments (51 steps)
+}
+
+// The nine face sliders, quantised, as one cache tag (any of them can move the eyes or the mouth).
+const FACE_SLIDERS = ["face_width", "face_length", "jaw", "nose", "nose_width", "eyes", "brow_height", "mouth_shape", "lip_thickness"];
+function faceSliderTag(look) {
+  return FACE_SLIDERS.map((k) => qSliderFactor(look[k])).join(",");
+}
+
+export function selectEarShapeKey(earShapeVal) {
+  const v = clamp(Number(earShapeVal ?? 50), 0, 100);
+  if (v <= 35) return "round";
+  if (v >= 65) return "tapered";
+  return "classic";
+}
+
 /**
  * Retrieve (or bake once into an offscreen `<canvas>`) a luminance-preserving tinted sprite
  * from `COLONIST_2D_MANIFEST`, preserving painted linework, folds, sclera whites, cream shirts & belts,
@@ -511,8 +534,363 @@ export function getTintedSprite2D(
 }
 
 /**
+ * Build anatomical displacement kernels, plateau eye-spacing shifts, painterly volume shading cues,
+ * and updated facial landmarks for all 9 facial structure & feature sliders:
+ *   `face_width`, `face_length`, `jaw`, `nose`, `nose_width`, `eyes`, `brow_height`, `mouth_shape`, `lip_thickness`.
+ * Preserves circular irises/pupils, hairline crown seating, and neck-in-collar seating!
+ */
+function buildFaceSculptSpec(baseHeadInfo, look, layerKind = "head") {
+  const fFaceW = qSliderFactor(look.face_width);
+  const fFaceL = qSliderFactor(look.face_length);
+  const fJaw   = qSliderFactor(look.jaw);
+  const fNose  = qSliderFactor(look.nose);
+  const fNoseW = qSliderFactor(look.nose_width);
+  const fEyes  = qSliderFactor(look.eyes);
+  const fBrow  = qSliderFactor(look.brow_height);
+  const fMouth = qSliderFactor(look.mouth_shape);
+  const fLip   = qSliderFactor(look.lip_thickness);
+
+  const keyStr = `${fFaceW},${fFaceL},${fJaw},${fNose},${fNoseW},${fEyes},${fBrow},${fMouth},${fLip}`;
+  const isNeutral = (
+    fFaceW === 0 && fFaceL === 0 && fJaw === 0 && fNose === 0 && fNoseW === 0 &&
+    fEyes === 0 && fBrow === 0 && fMouth === 0 && fLip === 0
+  );
+
+  const [px0, py0] = baseHeadInfo.p;
+  const eLx = px0 + baseHeadInfo.eyeL[0], eLy = py0 + baseHeadInfo.eyeL[1];
+  const eRx = px0 + baseHeadInfo.eyeR[0], eRy = py0 + baseHeadInfo.eyeR[1];
+  const mx0 = px0 + baseHeadInfo.mouth[0], my0 = py0 + baseHeadInfo.mouth[1];
+  const eyeY = (eLy + eRy) * 0.5;
+
+  const eyeDxL = -2.3 * fEyes;
+  const eyeDxR =  3.5 * fEyes;
+  const mouthDy = 2.85 * fFaceL;
+  const myEff = my0 + mouthDy;
+  const earDx = 1.7 * fFaceW + 0.9 * fJaw;
+
+  const updatedInfo = isNeutral ? baseHeadInfo : {
+    ...baseHeadInfo,
+    eyeL:  [Number((baseHeadInfo.eyeL[0] + eyeDxL).toFixed(2)), baseHeadInfo.eyeL[1]],
+    eyeR:  [Number((baseHeadInfo.eyeR[0] + eyeDxR).toFixed(2)), baseHeadInfo.eyeR[1]],
+    mouth: [baseHeadInfo.mouth[0], Number((baseHeadInfo.mouth[1] + mouthDy).toFixed(2))],
+    ear:   baseHeadInfo.ear ? [Number((baseHeadInfo.ear[0] + earDx).toFixed(2)), baseHeadInfo.ear[1]] : undefined,
+  };
+
+  if (isNeutral) {
+    return { isNeutral: true, keyStr, updatedInfo, kernels: [], plateaus: [], ellipses: [], neckGateY: py0 - 11.0 };
+  }
+
+  // `kernels`: [cx, cy, rad, kdx, kdy, minYGate]
+  const kernels = [];
+  // `plateaus` (rigid-core eye shift so irises & pupils remain 100% circular): [cx, cy, rCore, rOuter, kdx, kdy]
+  const plateaus = [];
+  // `ellipses` (anisotropic upper/lower lip cushion sculpt): [cx, cy, rx, ry, kdx, kdy]
+  const ellipses = [];
+
+  if (layerKind === "head" || layerKind === "beard") {
+    // 1. Face Width (zygomatic cheekbones & midface fullness below temple hairline)
+    if (Math.abs(fFaceW) > 1e-3) {
+      kernels.push(
+        [eRx + 23.0, eRy + 13.0, 26.5,  3.6 * fFaceW, 0.0, eyeY - 4.0],
+        [eLx - 9.0,  eLy + 15.5, 18.5, -1.7 * fFaceW, 0.0, eyeY + 3.0],
+      );
+    }
+
+    // 2. Face Length (maxillofacial mid-to-lower face vertical proportion below orbit)
+    if (Math.abs(fFaceL) > 1e-3) {
+      kernels.push(
+        [mx0 + 5.5, my0 + 4.0, 34.0, 0.0, 3.25 * fFaceL, eyeY + 5.0],
+      );
+    }
+
+    // 3. Jaw Width (mandibular gonion angle, lower jaw slope & chin mentum)
+    if (Math.abs(fJaw) > 1e-3) {
+      kernels.push(
+        [eRx + 24.0, myEff + 2.0,  26.5,  5.3 * fJaw, 1.4 * fJaw, eyeY + 12.0],
+        [mx0 - 17.0, myEff + 6.5,  21.0, -3.1 * fJaw, 0.8 * fJaw, eyeY + 14.0],
+        [mx0 - 1.0,  myEff + 16.5, 16.5, -0.7 * fJaw, 1.2 * fJaw, eyeY + 18.0],
+      );
+    }
+
+    // 4. Resting Mouth Shape (downturned serious corners <-> upturned gentle resting smile corners)
+    if (Math.abs(fMouth) > 1e-3) {
+      kernels.push(
+        [mx0 - 8.4,  myEff + 0.8, 12.5, -0.8 * fMouth, -3.3 * fMouth, eyeY + 18.0],
+        [mx0 + 11.8, myEff + 0.6, 14.8,  1.3 * fMouth, -4.1 * fMouth, eyeY + 18.0],
+        [mx0 + 1.0,  myEff + 0.8,  8.8,  0.0,           0.9 * fMouth, eyeY + 18.0],
+      );
+    }
+
+    // 5. Lip Thickness (independent upper & lower vermilion fullness; clears beard mouth aperture too!)
+    if (Math.abs(fLip) > 1e-3) {
+      const kMul = layerKind === "beard" ? 0.82 : 1.0;
+      ellipses.push(
+        [mx0 + 1.2, myEff - 2.6, 13.5, 6.5, 0.0, -2.75 * fLip * kMul],
+        [mx0 + 1.5, myEff + 3.3, 14.0, 7.2, 0.0,  3.20 * fLip * kMul],
+      );
+    }
+  }
+
+  if (layerKind === "head" || layerKind === "glasses") {
+    // 6. Eye Spacing (rigid-core plateau shift keeping irises circular & aligning eyeglass lenses!)
+    if (Math.abs(fEyes) > 1e-3) {
+      plateaus.push(
+        [eLx,       eLy, 6.2, 14.8, eyeDxL, 0.0],
+        [eRx + 0.5, eRy, 7.6, 17.6, eyeDxR, 0.0],
+      );
+    }
+  }
+
+  const bridgeX = eLx * 0.72 + eRx * 0.28 - 2.0;
+  const bridgeY = eyeY + 10.5;
+  const tipX = mx0 - 10.0;
+  const tipY = eyeY * 0.36 + myEff * 0.64 - 4.2;
+  const alaRX = tipX + 12.5;
+  const alaRY = tipY + 1.2;
+  const alaLX = tipX - 3.5;
+  const alaLY = tipY + 0.4;
+
+  if (layerKind === "glasses" && Math.abs(fNose) > 1e-3) {
+    kernels.push([bridgeX + 4.0, eyeY + 2.5, 10.5, -0.7 * fNose, -0.4 * fNose, -999]);
+  }
+
+  if (layerKind === "head") {
+    // 7. Nose Profile (`0` upturned shorter button nose <-> `100` longer prominent aquiline bridge & tip)
+    if (Math.abs(fNose) > 1e-3) {
+      kernels.push(
+        [bridgeX, bridgeY, 13.0, -2.9 * fNose, -0.9 * fNose, eyeY + 1.0],
+        [tipX,    tipY,    14.4, -2.7 * fNose,  4.3 * fNose, eyeY + 6.0],
+        [alaRX,   alaRY,   11.4,  0.2 * fNose,  2.0 * fNose, eyeY + 8.0],
+      );
+    }
+
+    // 8. Nose Width (`0` slender narrow bridge & alae <-> `100` broader bridge & nostrils)
+    if (Math.abs(fNoseW) > 1e-3) {
+      kernels.push(
+        [alaRX,         alaRY,         13.5,  5.0 * fNoseW, 0.4 * fNoseW, eyeY + 6.0],
+        [alaLX,         alaLY,         10.8, -2.6 * fNoseW, 0.0,          eyeY + 6.0],
+        [bridgeX + 7.5, bridgeY + 3.0, 11.4,  2.7 * fNoseW, 0.0,          eyeY + 2.0],
+      );
+    }
+
+    // 9. Supraorbital Brow-Bone Ridge Shift (accompanying the modular illustrated eyebrows on `brow_height`!)
+    if (Math.abs(fBrow) > 1e-3) {
+      kernels.push(
+        [eLx + eyeDxL,       eLy - 11.5, 11.0, 0.0, -2.2 * fBrow, -999, eyeY - 5.8],
+        [eRx + eyeDxR + 1.5, eRy - 12.0, 13.5, 0.0, -2.4 * fBrow, -999, eyeY - 5.8],
+      );
+    }
+  }
+
+  return {
+    isNeutral: false,
+    keyStr,
+    updatedInfo,
+    kernels,
+    plateaus,
+    ellipses,
+    neckGateY: py0 - 10.5,
+    shading: layerKind === "head" ? {
+      fNose, fLip, fJaw,
+      bridgeX: bridgeX - 1.8 * fNose,
+      bridgeY,
+      tipX: tipX - 1.8 * fNose,
+      tipY: tipY + 2.8 * fNose,
+      lipX: mx0 + 1.5,
+      lipY: myEff + 2.4 + 1.4 * fLip,
+      chinCreaseY: myEff + 6.2 + 2.0 * fLip,
+    } : null,
+  };
+}
+
+function getSculptedFaceSprite2D(baseSprite, baseHeadInfo, cacheTag, look, layerKind = "head") {
+  if (!baseSprite || !baseHeadInfo?.eyeL) {
+    return { sprite: baseSprite, headInfo: baseHeadInfo };
+  }
+  const spec = buildFaceSculptSpec(baseHeadInfo, look, layerKind);
+  if (spec.isNeutral || (spec.kernels.length === 0 && spec.plateaus.length === 0 && spec.ellipses.length === 0)) {
+    return { sprite: baseSprite, headInfo: spec.updatedInfo };
+  }
+
+  const ck = `${cacheTag}:${layerKind}:${spec.keyStr}`;
+  const hit = sculptedHeadCache.get(ck);
+  if (hit) return { sprite: hit, headInfo: spec.updatedInfo };
+
+  const srcCanvas = baseSprite.canvas;
+  const w = srcCanvas.width, h = srcCanvas.height;
+  const sg = srcCanvas.getContext("2d", { willReadFrequently: true });
+  if (!sg || typeof sg.getImageData !== "function") {
+    return { sprite: baseSprite, headInfo: spec.updatedInfo };
+  }
+
+  const srcData = sg.getImageData(0, 0, w, h).data;
+  const outCanvas = makeCanvas(w, h);
+  const og = outCanvas.getContext("2d", { willReadFrequently: true });
+  if (!og) return { sprite: baseSprite, headInfo: spec.updatedInfo };
+  const outImg = og.createImageData(w, h);
+  const dst = outImg.data;
+  dst.set(srcData);
+
+  const offX = baseSprite.info.p[0] - baseHeadInfo.p[0];
+  const offY = baseSprite.info.p[1] - baseHeadInfo.p[1];
+  const neckGateY = spec.neckGateY + offY;
+
+  let minX = w, minY = h, maxX = 0, maxY = 0;
+  const kList = spec.kernels.map(([cx, cy, rad, kdx, kdy, minYG = -999, maxYG = 9999]) => {
+    const x = cx + offX, y = cy + offY;
+    minX = Math.min(minX, Math.floor(x - rad - 2));
+    minY = Math.min(minY, Math.floor(y - rad - 2));
+    maxX = Math.max(maxX, Math.ceil(x + rad + 2));
+    maxY = Math.max(maxY, Math.ceil(y + rad + 2));
+    return [x, y, rad, rad * rad, kdx, kdy, minYG + offY, maxYG + offY];
+  });
+  const pList = spec.plateaus.map(([cx, cy, rCore, rOut, kdx, kdy]) => {
+    const x = cx + offX, y = cy + offY;
+    minX = Math.min(minX, Math.floor(x - rOut - 2));
+    minY = Math.min(minY, Math.floor(y - rOut - 2));
+    maxX = Math.max(maxX, Math.ceil(x + rOut + 2));
+    maxY = Math.max(maxY, Math.ceil(y + rOut + 2));
+    return [x, y, rCore, rOut, kdx, kdy];
+  });
+  const eList = spec.ellipses.map(([cx, cy, rx, ry, kdx, kdy]) => {
+    const x = cx + offX, y = cy + offY;
+    minX = Math.min(minX, Math.floor(x - rx - 2));
+    minY = Math.min(minY, Math.floor(y - ry - 2));
+    maxX = Math.max(maxX, Math.ceil(x + rx + 2));
+    maxY = Math.max(maxY, Math.ceil(y + ry + 2));
+    return [x, y, rx, ry, kdx, kdy];
+  });
+
+  minX = clamp(minX, 0, w - 1);
+  minY = clamp(minY, 0, h - 1);
+  maxX = clamp(maxX, 0, w - 1);
+  maxY = clamp(maxY, 0, h - 1);
+
+  const sh = spec.shading;
+
+  for (let y = minY; y <= maxY; y++) {
+    // Smoothly lock neck base (`y >= neckGateY`) inside `collar_*_SE`!
+    const neckGuard = layerKind === "glasses" ? 1.0 : clamp((neckGateY + 12.0 - y) / 13.0, 0.0, 1.0);
+    if (neckGuard <= 1e-3) continue;
+
+    for (let x = minX; x <= maxX; x++) {
+      let dx = 0, dy = 0;
+
+      for (let k = 0; k < kList.length; k++) {
+        const [cx, cy, , r2, kdx, kdy, minYG, maxYG] = kList[k];
+        if (y < minYG - 4.0 || y > maxYG + 4.0) continue;
+        const qx = x - cx, qy = y - cy;
+        const d2 = qx * qx + qy * qy;
+        if (d2 < r2) {
+          let yGate = 1.0;
+          if (y < minYG + 4.0) yGate *= clamp((y - (minYG - 4.0)) / 8.0, 0.0, 1.0);
+          if (y > maxYG - 4.0) yGate *= clamp(((maxYG + 4.0) - y) / 8.0, 0.0, 1.0);
+          const t = 1.0 - d2 / r2;
+          const wt = t * t * yGate;
+          dx += wt * kdx;
+          dy += wt * kdy;
+        }
+      }
+
+      for (let p = 0; p < pList.length; p++) {
+        const [cx, cy, rCore, rOut, kdx, kdy] = pList[p];
+        const dist = Math.hypot(x - cx, y - cy);
+        if (dist < rOut) {
+          let wt = 1.0;
+          if (dist > rCore) {
+            const u = (dist - rCore) / Math.max(0.5, rOut - rCore);
+            const s = 1.0 - u * u * (3.0 - 2.0 * u);
+            wt = s;
+          }
+          dx += wt * kdx;
+          dy += wt * kdy;
+        }
+      }
+
+      for (let e = 0; e < eList.length; e++) {
+        const [cx, cy, rx, ry, kdx, kdy] = eList[e];
+        const ux = (x - cx) / rx, uy = (y - cy) / ry;
+        const d2 = ux * ux + uy * uy;
+        if (d2 < 1.0) {
+          const t = 1.0 - d2;
+          const wt = t * t;
+          dx += wt * kdx;
+          dy += wt * kdy;
+        }
+      }
+
+      dx *= neckGuard;
+      dy *= neckGuard;
+
+      const outIdx = (y * w + x) * 4;
+      if (Math.abs(dx) > 1e-3 || Math.abs(dy) > 1e-3) {
+        const sx = x - dx;
+        const sy = y - dy;
+        if (sx < 0 || sx > w - 1.001 || sy < 0 || sy > h - 1.001) {
+          dst[outIdx] = 0; dst[outIdx + 1] = 0; dst[outIdx + 2] = 0; dst[outIdx + 3] = 0;
+        } else {
+          const x0 = sx | 0, y0 = sy | 0;
+          const fx = sx - x0, fy = sy - y0;
+          const i00 = (y0 * w + x0) * 4;
+          const i10 = i00 + 4;
+          const i01 = i00 + w * 4;
+          const i11 = i01 + 4;
+          const w00 = (1 - fx) * (1 - fy);
+          const w10 = fx * (1 - fy);
+          const w01 = (1 - fx) * fy;
+          const w11 = fx * fy;
+
+          dst[outIdx]     = Math.round(srcData[i00] * w00 + srcData[i10] * w10 + srcData[i01] * w01 + srcData[i11] * w11);
+          dst[outIdx + 1] = Math.round(srcData[i00 + 1] * w00 + srcData[i10 + 1] * w10 + srcData[i01 + 1] * w01 + srcData[i11 + 1] * w11);
+          dst[outIdx + 2] = Math.round(srcData[i00 + 2] * w00 + srcData[i10 + 2] * w10 + srcData[i01 + 2] * w01 + srcData[i11 + 2] * w11);
+          dst[outIdx + 3] = Math.round(srcData[i00 + 3] * w00 + srcData[i10 + 3] * w10 + srcData[i01 + 3] * w01 + srcData[i11 + 3] * w11);
+        }
+      }
+
+      // Subtle painterly 3D volume shading cues for prominent/button noses & fuller sculpted lips!
+      if (sh && dst[outIdx + 3] > 200) {
+        let mul = 1.0;
+        if (Math.abs(sh.fNose) > 0.15) {
+          if (sh.fNose > 0) {
+            // Crisp sunlit dorsal ridge highlight + sub-tip shadow on prominent aquiline nose
+            const dBr = ((x - (sh.bridgeX + offX + 1.2)) / 2.4) ** 2 + ((y - (sh.bridgeY + offY + 2.0)) / 6.5) ** 2;
+            if (dBr < 2.2) mul += 0.055 * sh.fNose * Math.exp(-dBr);
+            const dSub = ((x - (sh.tipX + offX + 4.5)) / 5.5) ** 2 + ((y - (sh.tipY + offY + 3.2)) / 2.4) ** 2;
+            if (dSub < 2.2) mul -= 0.075 * sh.fNose * Math.exp(-dSub);
+          } else {
+            // Soft button-tip highlight on upturned shorter nose
+            const dTip = ((x - (sh.tipX + offX + 1.5)) / 3.2) ** 2 + ((y - (sh.tipY + offY - 1.0)) / 2.6) ** 2;
+            if (dTip < 2.2) mul += 0.055 * (-sh.fNose) * Math.exp(-dTip);
+          }
+        }
+        if (sh.fLip > 0.15) {
+          // Soft lower-lip cushion highlight + mentolabial shadow underneath fuller lower lip
+          const dLipH = ((x - (sh.lipX + offX)) / 6.5) ** 2 + ((y - (sh.lipY + offY)) / 1.8) ** 2;
+          if (dLipH < 2.2) mul += 0.06 * sh.fLip * Math.exp(-dLipH);
+          const dChinS = ((x - (sh.lipX + offX)) / 6.5) ** 2 + ((y - (sh.chinCreaseY + offY)) / 2.0) ** 2;
+          if (dChinS < 2.2) mul -= 0.07 * sh.fLip * Math.exp(-dChinS);
+        }
+        if (Math.abs(mul - 1.0) > 1e-3) {
+          dst[outIdx]     = clamp(Math.round(dst[outIdx] * mul), 0, 255);
+          dst[outIdx + 1] = clamp(Math.round(dst[outIdx + 1] * mul), 0, 255);
+          dst[outIdx + 2] = clamp(Math.round(dst[outIdx + 2] * mul), 0, 255);
+        }
+      }
+    }
+  }
+
+  og.putImageData(outImg, 0, 0);
+  const entry = { canvas: outCanvas, info: layerKind === "head" ? spec.updatedInfo : baseSprite.info };
+  sculptedHeadCache.set(ck, entry);
+  if (sculptedHeadCache.size > MAX_SCULPT_CACHE) {
+    sculptedHeadCache.delete(sculptedHeadCache.keys().next().value);
+  }
+  return { sprite: entry, headInfo: spec.updatedInfo };
+}
+
+/**
  * Local Anatomical Face-Mesh Expression Warper.
- * Smoothly warps the character's OWN hand-illustrated facial features (brows, eyelids, cheeks,
+ * Smoothly warps the character's OWN hand-illustrated facial features (eyelids, cheeks,
  * lips, chin, and any attached male beard!) with zero blurry ghosted face-patches and zero `fillRect` boxes.
  */
 function buildExpressionKernels(headInfo, expr, talkOpen = 0) {
@@ -644,6 +1022,21 @@ function buildExpressionKernels(headInfo, expr, talkOpen = 0) {
   }
 
   return { kernels, mcx, mcy, mouthGap, cornerArch, showTeeth, bLinX, bLinY, bRinX, bRinY };
+}
+
+function getExpressionBrowActing(expr, talkOpen = 0) {
+  switch (expr) {
+    case "warm":     return { dyL: -0.9, rotL: -0.04, dyR: -1.0, rotR:  0.04 };
+    case "bright":   return { dyL: -1.7, rotL: -0.06, dyR: -1.9, rotR:  0.06 };
+    case "wry":      return { dyL:  1.1, rotL:  0.06, dyR: -2.5, rotR:  0.05 };
+    case "focused":  return { dyL:  1.6, rotL:  0.11, dyR:  1.7, rotR: -0.11 };
+    case "concern":  return { dyL: -1.8, rotL: -0.17, dyR: -2.0, rotR:  0.17 };
+    case "surprise": return { dyL: -3.5, rotL: -0.04, dyR: -3.8, rotR:  0.04 };
+    case "frown":    return { dyL:  1.1, rotL:  0.07, dyR:  1.2, rotR: -0.07 };
+    case "anger":    return { dyL:  2.0, rotL:  0.19, dyR:  2.2, rotR: -0.19 };
+    case "talking":  return { dyL: -1.2 * talkOpen, rotL: -0.03 * talkOpen, dyR: -1.4 * talkOpen, rotR: 0.03 * talkOpen };
+    default:         return { dyL: 0.0, rotL: 0.0, dyR: 0.0, rotR: 0.0 };
+  }
 }
 
 function getWarpedFaceSprite2D(baseSprite, headInfo, cacheTag, expr, talkStep = 0, isHeadSurface = true, lightMode = "daylight") {
@@ -790,6 +1183,9 @@ function getWarpedFaceSprite2D(baseSprite, headInfo, cacheTag, expr, talkStep = 
   }
 
   og.putImageData(outImg, 0, 0);
+  // Keep the warped sprite's own rect and pivot: a beard warped with the head's landmarks must
+  // still be drawn from the beard's pivot, or it jumps up over the eyes. (The sculpted head's
+  // own info already carries the moved eyes and mouth.)
   const entry = { canvas: outCanvas, info: baseSprite.info };
   warpedHeadCache.set(ck, entry);
   if (warpedHeadCache.size > MAX_WARP_CACHE) {
@@ -1110,7 +1506,41 @@ function getMadeUpHead2D(baseSprite, headKey, makeup, cacheTag, mul) {
   return sprite;
 }
 
-function drawFacialDetailsOverlay(ctx, headInfo, look, pose, rig, life, headAnchor, headS, headRot, flipH, skinHex, hairHex, lightMode) {
+/**
+ * Render the dedicated hand-illustrated `ears` layer (`ear_round_*`, `ear_classic_*`, `ear_tapered_*`)
+ * in BOTH Front (`SE`/`SW`) and Rear (`NW`/`NE`) views, driven by `ear_position`, `ear_shape`, and `ear_size`!
+ */
+function drawModularEarLayer(ctx, headInfo, look, headAnchor, headScaleXY, headRot, flipH, isBackH, skinHex, envBright, lightMode) {
+  const earOff = headInfo?.ear || (isBackH ? [-27.8, -72.8] : [22.9, -74.2]);
+  const shapeKey = selectEarShapeKey(look.ear_shape);
+  const dirTag = isBackH ? "NW" : "SE";
+  const earSp = getTintedSprite2D("heads", `ear_${shapeKey}_${dirTag}`, "skin", skinHex, null, null, envBright, lightMode);
+  if (!earSp) return;
+
+  const fPos   = ((clamp(Number(look.ear_position ?? 50), 0, 100)) - 50) / 50; // -1 low .. +1 high
+  const fSize  = ((clamp(Number(look.ear_size ?? 50), 0, 100)) - 50) / 50;     // -1 small .. +1 large
+  const fShape = ((clamp(Number(look.ear_shape ?? 50), 0, 100)) - 50) / 50;    // -1 round .. +1 tapered
+
+  const earDy = -5.4 * fPos;
+  const earScale = 1.0 + 0.26 * fSize;
+  const earAspectX = 1.0 - 0.05 * fShape;
+  const earAspectY = 1.0 + 0.05 * fShape;
+  const earTilt = (flipH ? -1 : 1) * (isBackH ? -0.045 : 0.045) * fShape;
+
+  const worldEar = transformSocket([earOff[0], earOff[1] + earDy], headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot, flipH);
+  drawPart(
+    ctx,
+    earSp,
+    worldEar.x,
+    worldEar.y,
+    headScaleXY[0] * earScale * earAspectX,
+    headScaleXY[1] * earScale * earAspectY,
+    headRot + earTilt,
+    flipH,
+  );
+}
+
+function drawFacialDetailsOverlay(ctx, headInfo, look, pose, rig, life, headAnchor, headS, headRot, flipH, skinHex, hairHex, envBright, lightMode, talkStep = 0) {
   if (!headInfo?.eyeL || !headInfo?.eyeR || !headInfo?.mouth) return;
 
   const [lgR, lgG, lgB] = LIGHTING_GRADES[lightMode] || LIGHTING_GRADES.daylight;
@@ -1122,10 +1552,13 @@ function drawFacialDetailsOverlay(ctx, headInfo, look, pose, rig, life, headAnch
   const scarHighlight = `rgba(${Math.min(255, Math.round(sr * 1.18 + 16))}, ${Math.min(255, Math.round(sg * 1.12 + 12))}, ${Math.min(255, Math.round(sb * 1.10 + 10))}, 0.52)`;
 
   const expr = pose.expressionOverride || look.expression || "calm";
-  const brows = look.brows || "soft";
+  const brows = ["soft", "straight", "arched", "angled", "bushy", "fine"].includes(look.brows) ? look.brows : "soft";
   const freckles = look.freckles || "none";
   const lines = look.lines || "none";
   const scar = look.scar || "none";
+
+  const fBrow  = ((clamp(Number(look.brow_height ?? 50), 0, 100)) - 50) / 50;
+  const browDy = -4.6 * fBrow;
 
   ctx.save();
   ctx.translate(headAnchor.x, headAnchor.y);
@@ -1168,29 +1601,13 @@ function drawFacialDetailsOverlay(ctx, headInfo, look, pose, rig, life, headAnch
       ctx.lineTo(eRx + 14, eRy - 4);
       ctx.moveTo(eRx + 9, eRy + 1);
       ctx.lineTo(eRx + 14, eRy + 2);
-      ctx.moveTo((eLx + eRx) * 0.5 - 6, eLy - 19);
-      ctx.quadraticCurveTo((eLx + eRx) * 0.5 + 2, eLy - 20.5, (eLx + eRx) * 0.5 + 11, eLy - 19);
+      ctx.moveTo((eLx + eRx) * 0.5 - 6, eLy - 19 + browDy * 0.5);
+      ctx.quadraticCurveTo((eLx + eRx) * 0.5 + 2, eLy - 20.5 + browDy * 0.5, (eLx + eRx) * 0.5 + 11, eLy - 19 + browDy * 0.5);
     }
     ctx.stroke();
   }
 
-  // 4. Eyebrow Shape Nuance
-  if (brows !== "soft") {
-    const [hr, hg, hb] = hexToRgb(hairHex);
-    ctx.strokeStyle = `rgba(${Math.round(hr * 0.72)}, ${Math.round(hg * 0.68)}, ${Math.round(hb * 0.68)}, ${brows === "fine" ? 0.35 : 0.60})`;
-    ctx.lineWidth = brows === "bushy" ? 3.0 : brows === "fine" ? 1.05 : 1.8;
-    ctx.lineCap = "round";
-    const arch = brows === "arched" ? -2.6 : brows === "straight" ? 1.1 : brows === "angled" ? -2.0 : -0.8;
-    const tilt = expr === "anger" || expr === "focused" ? 2.2 : expr === "concern" ? -2.4 : expr === "surprise" ? -2.8 : 0;
-    ctx.beginPath();
-    ctx.moveTo(eLx - 6, eLy - 9.5 - arch * 0.3);
-    ctx.quadraticCurveTo(eLx + 1, eLy - 11.5 + arch, eLx + 8, eLy - 9.5 + tilt);
-    ctx.moveTo(eRx - 8, eRy - 10.0 + tilt);
-    ctx.quadraticCurveTo(eRx + 1, eRy - 12.2 + arch, eRx + 11, eRy - 9.2 - arch * 0.3);
-    ctx.stroke();
-  }
-
-  // 5. Live Eyelid Blinking
+  // 4. Live Eyelid Blinking (drawn BEFORE eyebrows so lowered angry/low brows overlap upper brow ridge naturally)
   if (life?.blink > 0.06) {
     const bh = clamp(life.blink, 0, 1);
     ctx.fillStyle = lidFill;
@@ -1209,9 +1626,42 @@ function drawFacialDetailsOverlay(ctx, headInfo, look, pose, rig, life, headAnch
       ctx.stroke();
     }
   }
+
+  // 5. Dedicated Hand-Illustrated Modular Eyebrows (`browL_<brows>_SE` + `browR_<brows>_SE`)
+  //    tinted to `hairHex`, positioned by `brow_height` + `eyes`, and animated by live expressions!
+  const browLSp = getTintedSprite2D("heads", `browL_${brows}_SE`, "hair", hairHex, null, null, envBright * 0.94, lightMode);
+  const browRSp = getTintedSprite2D("heads", `browR_${brows}_SE`, "hair", hairHex, null, null, envBright * 0.94, lightMode);
+  const actB = getExpressionBrowActing(expr, talkStep / 4.0);
+
+  if (browLSp && browRSp) {
+    ctx.save();
+    ctx.translate(eLx - 0.8, eLy - 11.2 + browDy + actB.dyL);
+    if (Math.abs(actB.rotL) > 1e-4) ctx.rotate(actB.rotL);
+    ctx.drawImage(browLSp.canvas, -browLSp.info.p[0], -browLSp.info.p[1]);
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(eRx + 1.4, eRy - 11.8 + browDy + actB.dyR);
+    if (Math.abs(actB.rotR) > 1e-4) ctx.rotate(actB.rotR);
+    ctx.drawImage(browRSp.canvas, -browRSp.info.p[0], -browRSp.info.p[1]);
+    ctx.restore();
+  } else {
+    // Fallback stroke if custom manifest omits `browL_*`
+    const [hr, hg, hb] = hexToRgb(hairHex);
+    ctx.strokeStyle = `rgba(${Math.round(hr * 0.72)}, ${Math.round(hg * 0.68)}, ${Math.round(hb * 0.68)}, 0.75)`;
+    ctx.lineWidth = brows === "bushy" ? 2.8 : brows === "fine" ? 1.1 : 1.8;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(eLx - 6, eLy - 9.5 + browDy);
+    ctx.quadraticCurveTo(eLx + 1, eLy - 12.0 + browDy, eLx + 8, eLy - 9.5 + browDy);
+    ctx.moveTo(eRx - 8, eRy - 10.0 + browDy);
+    ctx.quadraticCurveTo(eRx + 1, eRy - 12.5 + browDy, eRx + 11, eRy - 9.2 + browDy);
+    ctx.stroke();
+  }
+
   ctx.restore();
 
-  // 6. NON-MIRRORED Anatomical Scars (`brow`, `cheek`, `chin`, `bridge`)
+  // 6. NON-MIRRORED Anatomical Scars (`brow`, `cheek`, `chin`, `bridge`) tracking sculpted landmarks!
   if (scar && scar !== "none") {
     ctx.save();
     ctx.translate(headAnchor.x, headAnchor.y);
@@ -1226,9 +1676,9 @@ function drawFacialDetailsOverlay(ctx, headInfo, look, pose, rig, life, headAnch
     let x0, y0, x1, y1;
     if (scar === "brow") {
       x0 = anatLeftEyeX + 3.5 * foreshorten;
-      y0 = anatLeftEyeY - 17.5;
+      y0 = anatLeftEyeY - 17.5 + browDy * 0.75;
       x1 = anatLeftEyeX + 1.0 * foreshorten;
-      y1 = anatLeftEyeY - 5.0;
+      y1 = anatLeftEyeY - 5.0 + browDy * 0.45;
     } else if (scar === "cheek") {
       x0 = anatLeftEyeX - 1.0 * foreshorten;
       y0 = anatLeftEyeY + 11.0;
@@ -1304,16 +1754,20 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
   const shScale = rig.shoulderScale ?? 1.0;
   const hipScale = rig.hipScale ?? 1.0;
 
-  // Expressive horizontal body-proportion scaling for Torso (Shoulders + Build), Pelvis (Hips + Build), Arms & Legs!
+  // Expressive body-proportion scaling for Torso (Shoulders + Build + Height), Pelvis (Hips + Build), Arms & Legs!
   const torsoWidthMul = bScale * (0.20 + 0.56 * shScale + 0.24 * hipScale);
   const pelvisWidthMul = bScale * hipScale;
+  const pelvisHeightMul = 0.35 + 0.65 * hScale;
   const armWidthMul = bScale * (0.65 + 0.35 * shScale);
   const thighWidthMul = bScale * (0.46 + 0.54 * hipScale);
   const shinWidthMul = bScale * (0.72 + 0.28 * hipScale);
 
-  const faceW = 1.0 + clamp(((look.face_width ?? 50) - 50) * 0.0009, -0.045, 0.045);
-  const faceL = 1.0 + clamp(((look.face_length ?? 50) - 50) * 0.0009, -0.045, 0.045);
-  const headScaleXY = [HEAD_S * faceW, HEAD_S * faceL];
+  // Subtle cranial stature harmony (`0.22` of heightScale) + cranial component of `face_width` & `face_length`
+  // shared across head, hair, hat, beard & glasses so hair crowns NEVER separate from the skull!
+  const headStature = 1.0 + (hScale - 1.0) * 0.22;
+  const faceW = 1.0 + clamp(((look.face_width ?? 50) - 50) * 0.00096, -0.048, 0.048);
+  const faceL = 1.0 + clamp(((look.face_length ?? 50) - 50) * 0.00084, -0.042, 0.042);
+  const headScaleXY = [HEAD_S * headStature * faceW, HEAD_S * headStature * faceL];
 
   const spDx = rig.shoulderCenter.x - rig.waist.x;
   const spDy = rig.shoulderCenter.y - rig.waist.y;
@@ -1393,9 +1847,6 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
     drawPart(ctx, handSp, arm.wrist.x, arm.wrist.y, ARM_S * 0.84 * bScale, ARM_S * 0.84 * bScale, hAng, flipT);
   };
 
-  // Anatomical Trouser-and-Boot Layering:
-  // - `lace-up`: Boot is drawn FIRST underneath the trouser cuff; `shin_work` drapes naturally OVER the boot's upper ankle shaft!
-  // - `riding`: Tapered `shin_tucked` descends INTO the open 3D leather mouth of a collinear bone-aligned tall riding boot!
   const renderLeg = (leg, isFar) => {
     const dk = (isFar ? 0.84 : 1.0) * envBright;
     const thKey = COLONIST_2D_MANIFEST.body[`thigh_${trouserKind}`] ? `thigh_${trouserKind}` : "thigh_work";
@@ -1405,7 +1856,7 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
     const sdy = leg.ankle.y - leg.knee.y;
     const sLen = Math.hypot(sdx, sdy) || 1;
     const ux = sdx / sLen, uy = sdy / sLen;
-    const shinAng = Math.atan2(sdx, sdy); // angle from vertical down
+    const shinAng = Math.atan2(sdx, sdy);
 
     if (bootKind === "riding") {
       const bKey = isBackT ? "boot_riding_NW" : "boot_riding_SE";
@@ -1413,7 +1864,6 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
       const shinTucked = getTintedSprite2D("body", "shin_tucked", "trousers", pantsCol, null, null, dk, lightMode)
         || getTintedSprite2D("body", "shin_work", "trousers", pantsCol, null, null, dk, lightMode);
 
-      // Mid-calf boot mouth (`55%` up from ankle toward knee) & tucked shin endpoint inside boot shaft
       const bootTop = {
         x: leg.ankle.x + (leg.knee.x - leg.ankle.x) * 0.55,
         y: leg.ankle.y + (leg.knee.y - leg.ankle.y) * 0.55,
@@ -1423,7 +1873,6 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
         y: leg.ankle.y + (leg.knee.y - leg.ankle.y) * 0.24,
       };
 
-      // 1. Dark inner leather boot-mouth back rim (BEHIND the trouser shin entering the boot!)
       const shaftAxisAng = Math.atan2(sdy, sdx) - Math.PI / 2;
       ctx.save();
       ctx.translate(bootTop.x + (flipT ? -0.35 : 0.35), bootTop.y + 0.35);
@@ -1434,11 +1883,9 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
       ctx.fill();
       ctx.restore();
 
-      // 2. Thigh + Tapered Trouser Shin descending cleanly INTO the open boot mouth
       drawBone(ctx, thigh, leg.hip, leg.knee, LIMB_S, flipT, thighWidthMul);
       drawBone(ctx, shinTucked, leg.knee, tuckEnd, LIMB_S, flipT, shinWidthMul * 0.94);
 
-      // 3. Soft inward tuck ambient-occlusion shadow cast onto trouser shin right at the boot-mouth lip
       ctx.save();
       ctx.translate(bootTop.x, bootTop.y + 0.9);
       ctx.rotate(shaftAxisAng);
@@ -1448,24 +1895,20 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
       ctx.fill();
       ctx.restore();
 
-      // 4. Tall Riding Boot locked 100% collinear along `bootTop -> leg.ankle` (`widthMul` matched to shin!)
       if (bootSp?.info?.end) {
         drawBone(ctx, bootSp, bootTop, leg.ankle, BOOT_S * 1.12, flipT, shinWidthMul * 0.98);
       } else {
         drawPart(ctx, bootSp, leg.ankle.x, leg.ankle.y, BOOT_S * 1.10 * shinWidthMul, BOOT_S * 1.10, -shinAng * 0.85, flipT);
       }
     } else {
-      // `lace-up` Work Boots: Boot sits UNDERNEATH the draped trouser cuff (`shin_work`)!
       const bootSp = getTintedSprite2D("body", "boot_lace_front", null, null, null, null, dk, lightMode);
       const shin = getTintedSprite2D("body", "shin_work", "trousers", pantsCol, null, null, dk, lightMode);
       const bS = BOOT_S * 1.12;
       const bSx = bS * (0.65 + 0.35 * shinWidthMul);
       const bRot = -shinAng * 0.64 + leg.pitch * (flipT ? 0.22 : -0.22);
 
-      // 1. Lace-up boot drawn FIRST so its upper ankle collar & pull-loop tuck INSIDE the pant leg!
       drawPart(ctx, bootSp, leg.ankle.x, leg.ankle.y, bSx, bS, bRot, flipT);
 
-      // 2. Subtle trouser-cuff cast shadow over the upper laces/instep
       const cuffEnd = { x: leg.ankle.x + ux * 1.35, y: leg.ankle.y + uy * 1.35 };
       ctx.save();
       ctx.translate(cuffEnd.x + (flipT ? 0.5 : -0.5), cuffEnd.y + 0.55);
@@ -1476,7 +1919,6 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
       ctx.fill();
       ctx.restore();
 
-      // 3. Thigh + Draped Trouser Shin (`shin_work`) drawn OVER the boot's upper ankle shaft!
       drawBone(ctx, thigh, leg.hip, leg.knee, LIMB_S, flipT, thighWidthMul);
       drawBone(ctx, shin, leg.knee, cuffEnd, LIMB_S, flipT, shinWidthMul);
     }
@@ -1495,20 +1937,20 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
   // Layer 3: Far-Side Arm & Hand
   renderArm(farArm, true);
 
-  // Layer 4–5: Far Leg -> Tailored Pelvis (scaled by Hips!) -> Near Leg + Footwear
+  // Layer 4–5: Far Leg -> Tailored Pelvis (scaled by Hips & Height!) -> Near Leg + Footwear
   renderLeg(legsSorted[0], true);
   const pelKey = isBackT ? "pelvis_NW" : "pelvis_SE";
   const pelSp = getTintedSprite2D("body", pelKey, "trousers", pantsCol, null, null, envBright, lightMode);
-  drawPart(ctx, pelSp, rig.pelvis.x, rig.pelvis.y - 4.4 * hScale, PELVIS_S * pelvisWidthMul, PELVIS_S, torsoRot * 0.35, flipT);
+  drawPart(ctx, pelSp, rig.pelvis.x, rig.pelvis.y - 4.4 * hScale, PELVIS_S * pelvisWidthMul, PELVIS_S * pelvisHeightMul, torsoRot * 0.35, flipT);
   renderLeg(legsSorted[1], false);
 
-  // Direction-Dependent Collar, Neck & Head Occlusion:
-  // - Rear (`NW` / `NE`): Head & nape tuck behind back jacket collar (`headNW` -> `torsoSprite` -> `hairNW`).
-  // - Front (`SE` / `SW`): Base `torsoSprite` (with shaded inner-collar lining) -> `headSE` (full clavicle-depth neck)
-  //   -> `collarSprite` (`collar_*_SE` front shirt rim & folded lapels occluding lower/side neck!) -> `beard` / `scarf` / `hairFront`.
+  // Direction-Dependent Collar, Neck, Head & Modular Ear Occlusion:
   if (isBackH) {
     const headNW = getTintedSprite2D("heads", `head_${gender}_NW`, "skin", skin, null, null, envBright, lightMode);
     drawPart(ctx, headNW, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot, flipH);
+    // From behind, the ear is the one painted on the back-of-head art. Those heads still have
+    // their ears painted in, so drawing the separate ear piece as well showed two ears; the ear
+    // sliders show from the front until the back heads are repainted without ears.
 
     drawPart(ctx, torsoSprite, waistX, waistY, tSx, tSy, torsoRot, flipT);
 
@@ -1531,7 +1973,7 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
     // 1. Base Torso (including back inner-collar band behind the colonist's neck)
     drawPart(ctx, torsoSprite, waistX, waistY, tSx, tSy, torsoRot, flipT);
 
-    // 2. Head & Clavicle-Depth Neck seated directly inside the collar cavity
+    // 2. Sculpted Head & Clavicle-Depth Neck seated directly inside the collar cavity
     const expr = pose.expressionOverride || look.expression || "calm";
     const tTalk = rig.time > 0 ? rig.time : 0.35;
     const talkStep = expr === "talking"
@@ -1544,33 +1986,45 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
     const makeupTag = makeup ? `${makeup.shadow}:${makeup.liner}:${makeup.blush}:${makeup.lip}` : "";
     const grade = LIGHTING_GRADES[lightMode] || LIGHTING_GRADES.daylight;
     const qDark = Math.round(envBright * 50) / 50;
+    // Makeup is painted on the face as drawn, then the face sliders reshape it (so lipstick follows
+    // lip thickness and the eyeshadow follows eye spacing), then the expression moves it.
     const madeUp = getMadeUpHead2D(baseHeadSE, headKey, makeup, `${headKey}:${skin}:${iris}:${qDark}:${lightMode}`,
       [grade[0] * qDark, grade[1] * qDark, grade[2] * qDark]);
-    const headSE = madeUp
-      ? getWarpedFaceSprite2D(madeUp, madeUp.info, `${headKey}:${skin}:${iris}:${makeupTag}`, expr, talkStep, true, lightMode)
-      : null;
+    const sliderTag = faceSliderTag(look);
+    const { sprite: sculptedHeadSE, headInfo: activeHeadInfo } = madeUp
+      ? getSculptedFaceSprite2D(madeUp, baseHeadSE.info, `${headKey}:${skin}:${iris}:${qDark}:${lightMode}:${makeupTag}`, look, "head")
+      : { sprite: null, headInfo: null };
+    const headSE = (sculptedHeadSE && activeHeadInfo)
+      ? getWarpedFaceSprite2D(sculptedHeadSE, activeHeadInfo, `${headKey}:${skin}:${iris}:${qDark}:${makeupTag}:${sliderTag}`, expr, talkStep, true, lightMode)
+      : sculptedHeadSE;
     drawPart(ctx, headSE, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot, flipH);
 
-    if (baseHeadSE) {
-      drawFacialDetailsOverlay(ctx, baseHeadSE.info, look, pose, rig, life, headAnchor, headScaleXY, headRot, flipH, skin, hairCol, lightMode);
+    // 3. Layer 9 Modular Front `ears` (`ear_round_SE`, `ear_classic_SE`, `ear_tapered_SE`)
+    drawModularEarLayer(ctx, activeHeadInfo || baseHeadSE?.info, look, headAnchor, headScaleXY, headRot, flipH, false, skin, envBright, lightMode);
+
+    // 4. Layers 10–12 Facial Features, Modular Hand-Illustrated Eyebrows, Makeup, Blink, Lines & Non-Mirrored Scars
+    if (activeHeadInfo) {
+      drawFacialDetailsOverlay(ctx, activeHeadInfo, look, pose, rig, life, headAnchor, headScaleXY, headRot, flipH, skin, hairCol, envBright, lightMode, talkStep);
     }
 
-    // 3. Layer 14 Clothing Overlay: Front Shirt Neckline, Henley/Blouse Placket & Folded Collar Lapels
-    //    cleanly occluding the base & sides of the neck (with collar-cast AO shadow) so the neck emerges OUT OF the clothes!
+    // 5. Layer 13 Clothing Overlay: Front Shirt Neckline, Henley/Blouse Placket & Folded Collar Lapels
     const cKey = `collar_${gender}_${topKind}_SE`;
     const collarSprite = getTintedSprite2D("body", cKey, "garment", jacketCol, `${cKey}_mask`, null, envBright, lightMode, { skin });
     if (collarSprite) {
       drawPart(ctx, collarSprite, waistX, waistY, tSx, tSy, torsoRot, flipT);
     }
 
-    // 4. Facial Hair (drawn after front collar so full beards naturally drape over the shirt collar!)
+    // 6. Layer 14 Facial Hair (sculpted with `jaw` / `face_width` / `face_length` / `mouth_shape` / `lip_thickness` AND warped by live expressions!)
     const fh = look.facial_hair || "none";
     if (!rig.female && fh !== "none") {
       const beardKey = `beard_${fh}_SE`;
       const baseBeard = getTintedSprite2D("heads", beardKey, "hair", hairCol, null, null, envBright, lightMode);
-      const beardSp = (baseBeard && baseHeadSE)
-        ? getWarpedFaceSprite2D(baseBeard, baseHeadSE.info, `${beardKey}:${hairCol}:${preset}`, expr, talkStep, false, lightMode)
-        : baseBeard;
+      const { sprite: sculptedBeard } = (baseBeard && baseHeadSE)
+        ? getSculptedFaceSprite2D(baseBeard, baseHeadSE.info, `${beardKey}:${hairCol}:${lightMode}`, look, "beard")
+        : { sprite: baseBeard };
+      const beardSp = (sculptedBeard && activeHeadInfo)
+        ? getWarpedFaceSprite2D(sculptedBeard, activeHeadInfo, `${beardKey}:${hairCol}:${preset}:${sliderTag}`, expr, talkStep, false, lightMode)
+        : sculptedBeard;
       drawPart(ctx, beardSp, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot, flipH);
     }
 
@@ -1579,12 +2033,18 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
       drawPart(ctx, scarfSE, neckSock.x, neckSock.y + 2.2, 0.148 * torsoWidthMul / bScale, 0.148, torsoRot + lagRot * 0.24, flipT);
     }
 
+    // 7. Layer 15 Eyeglasses (tracking `eyes` spacing & `nose` bridge height while keeping temple arm over the ear!)
     const gls = look.glasses || "none";
     if (gls !== "none") {
-      const glassSp = getTintedSprite2D("heads", `glasses_${gls}_SE`, null, null, null, null, envBright, lightMode);
+      const glassKey = `glasses_${gls}_SE`;
+      const baseGlass = getTintedSprite2D("heads", glassKey, null, null, null, null, envBright, lightMode);
+      const { sprite: glassSp } = (baseGlass && baseHeadSE)
+        ? getSculptedFaceSprite2D(baseGlass, baseHeadSE.info, `${glassKey}:${lightMode}`, look, "glasses")
+        : { sprite: baseGlass };
       drawPart(ctx, glassSp, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot, flipH);
     }
 
+    // 8. Layer 16 Front Hair
     if (style !== "bald") {
       const hairFront = getTintedSprite2D("hair", `hair_${style}_front_SE`, "hair", hairCol, null, null, envBright, lightMode);
       if (hairFront) {
@@ -1604,6 +2064,7 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
       }
     }
 
+    // 9. Layer 17 Hat
     if (look.cosmetic === "hat") {
       const hatSE = getTintedSprite2D("heads", "hat_wayfarer_SE", null, null, null, null, envBright, lightMode);
       drawPart(ctx, hatSE, headAnchor.x, headAnchor.y, headScaleXY[0], headScaleXY[1], headRot, flipH);
@@ -1664,7 +2125,7 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
     drawPart(ctx, propSp, propPos.x, propPos.y, 0.158, 0.158, 0, !flipT && rig.heldProp.kind === "scraper");
   }
 
-  // Layer 20: Near-Side Arm & Hand (gripping over broom handle / crate!)
+  // Layer 20: Near-Side Arm & Hand
   renderArm(nearArm, false);
 
   ctx.restore();

@@ -142,7 +142,7 @@ export function buildColonistRig(look = {}, pose = {}) {
   const stance = look.stance || "relaxed";
 
   // Expressive, responsive body proportion multipliers for Height, Build, Shoulders & Hips!
-  const heightScale   = 1.0 + ((look.height ?? 50) - 50) * 0.0018;    // 0.91 .. 1.09
+  const heightScale   = 1.0 + ((look.height ?? 50) - 50) * 0.0022;    // 0.89 .. 1.11
   const buildScale    = 1.0 + ((look.build ?? 50) - 50) * 0.0030;     // 0.85 .. 1.15
   const shoulderScale = 1.0 + ((look.shoulders ?? 50) - 50) * 0.0034; // 0.83 .. 1.17
   const hipScale      = 1.0 + ((look.hips ?? 50) - 50) * 0.0038;      // 0.81 .. 1.19
