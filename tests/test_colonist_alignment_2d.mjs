@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { inflateSync } from "node:zlib";
-import { glassesFit, glassesShift } from "../static/js/game/colonist_assets_2d.js";
+import { garmentTintWeights, glassesFit, glassesShift } from "../static/js/game/colonist_assets_2d.js";
 import { COLONIST_2D_MANIFEST } from "../static/js/game/colonist_manifest_2d.js";
 import { QUAD_CENTERS, buildColonistRig, isometricDirection, stickyDirection } from "../static/js/game/colonist_motion_2d.js";
 
@@ -136,6 +136,53 @@ test("the view only changes once the facing is clearly past the line between two
   assert.equal(stickyDirection(Math.PI - 0.05, "NE"), "NE");
   assert.equal(stickyDirection(-Math.PI + 0.05, "NW"), "NW");
   assert.equal(stickyDirection(0.3, null), isometricDirection(0.3));
+});
+
+// One piece of the body atlas, as RGBA.
+function piece(entry) {
+  const [x0, y0, w, h] = entry.r;
+  const out = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) out.set(BODY.data.subarray(((y0 + y) * BODY.w + x0) * 4, ((y0 + y) * BODY.w + x0 + w) * 4), y * w * 4);
+  return { w, h, data: out };
+}
+
+// Alpha 64: the shirt sleeve painted in each armhole of the vest keeps its cream, and the near arm
+// hangs from it, not from the vest's edge.
+test("the vest's armholes keep the shirt sleeve's paint, and the near arm hangs from it", () => {
+  for (const gender of ["male", "female"]) {
+    const key = `torso_${gender}_work-vest_SE`;
+    const e = COLONIST_2D_MANIFEST.body[key], m = COLONIST_2D_MANIFEST.body[`${key}_mask`];
+    const sp = piece(e), mk = piece(m);
+    const weights = garmentTintWeights(sp.data, mk.data, sp.w, sp.h);
+    const kept = (x, y) => {
+      const i = (y * sp.w + x) * 4;
+      return mk.data[i + 3] >= 128 && mk.data[i] > 200 && mk.data[i + 1] < 64 && mk.data[i + 2] > 200;
+    };
+    let marked = 0;
+    for (let y = 0; y < sp.h; y++) {
+      for (let x = 0; x < sp.w; x++) {
+        if (!kept(x, y)) continue;
+        marked++;
+        assert.equal(weights[y * sp.w + x], 0, `${key}: a marked sleeve pixel at ${x},${y} takes the vest colour`);
+      }
+    }
+    assert.ok(marked > 1000, `${key}: the sleeve in the armhole is marked (${marked} px)`);
+    const [px, py] = e.p, [sx, sy] = e.shNear;
+    const cx = Math.round(px + sx), cy = Math.round(py + sy);
+    assert.ok(kept(cx, cy), `${key}: the near shoulder (${cx},${cy}) is inside the painted sleeve`);
+  }
+});
+
+// Alpha 64: the shins were short, which made the head look big and the legs stubby (alpha 63: 1.19).
+test("the legs are long enough for an adult: hip to ground at least 1.22 times hip to head", () => {
+  for (const gender of ["male", "female"]) {
+    for (const height of [0, 50, 100]) {
+      const rig = buildColonistRig({ gender, height }, { angle: QUAD_CENTERS.SE });
+      const hipY = (rig.legL.hip.y + rig.legR.hip.y) / 2;
+      const ratio = -hipY / (hipY - rig.headCenter.y);
+      assert.ok(ratio >= 1.22, `${gender}, height ${height}: ratio ${ratio.toFixed(2)}`);
+    }
+  }
 });
 
 test("walking straight up or down the screen, the head never flips to the other view", () => {

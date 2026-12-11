@@ -17,7 +17,12 @@ const TORSO_S = 0.212;  // 144px waist-to-collar -> 30.5u torso span
 const PELVIS_S = 0.164;
 const LIMB_S = 0.196;
 const ARM_S = 0.192;    // Full opaque sleeve volume filling vest & jacket armholes cleanly
-const BOOT_S = 0.132;
+const RIDE_S = 0.19;            // riding boot scale (one size, not stretched to the shin)
+const LACE_S = 0.19;            // lace-up boot scale
+const SHIN_REST = 26.5;         // a standing shin's length on screen, in units
+const SHIN_FIT = 0.93;          // the shin's width, so it meets the end of the thigh at the knee
+const PELVIS_CROTCH = { SE: 80.6, NW: 84.2 }; // painted px from the hip piece's pivot (the belt) to the crotch
+const CROTCH_BELOW_HIP = 2.0;   // the crotch sits this far below the hip joints
 
 // Explicit direction-dependent 21-layer schema (separating layer ordering rules from appearance data).
 export const LAYER_ORDER_2D = {
@@ -125,6 +130,8 @@ const smooth = (e0, e1, x) => {
  * by the pockets). So the paint corrects the mask. The tee is a warm cream, more saturated than the
  * greyish khaki cloth in light and in shadow, and is never coloured. Khaki the mask missed is
  * coloured unless it touches the tee. Belt leather (saturated and dark) keeps its own colour.
+ * A magenta mask pixel (the mask is otherwise white) marks paint that is never coloured whatever
+ * it looks like: the shirt's sleeve tops in the vest's armholes, which are cream in shadow.
  */
 export function garmentTintWeights(d, md, w, h) {
   const n = w * h;
@@ -219,7 +226,10 @@ export function garmentTintWeights(d, md, w, h) {
   const out = new Float32Array(n);
   for (let p = 0; p < n; p++) {
     const notCream = 1 - smooth(0.35, 0.65, cream[p]);
-    if (md[p * 4 + 3] >= 128) {
+    const ma = md[p * 4 + 3];
+    if (ma >= 128 && md[p * 4 + 1] < 64) {
+      out[p] = 0; // marked to keep its paint
+    } else if (ma >= 128) {
       const teeNear = joined[p] ? 1 : 1 - smooth(8, 14, dist[p]);
       out[p] = (1 - (1 - notCream) * teeNear) * (1 - leather[p] * 0.85);
     } else {
@@ -1347,6 +1357,126 @@ function featheredHand(sprite) {
   return entry;
 }
 
+// The hips go under both legs, their short painted legs cut off above their hems, under the thighs.
+// The cut is clean, with rounded corners and an ink line: where the seat shows past the thighs
+// (behind a bent leg, or from behind when seated) it reads as the seat's edge. A soft fade there
+// showed as a pale wisp, and higher up as a pale streak beside the hip. When the hips bend
+// (sitting, crouching), the cut rises nearer the crotch, so the hems don't show below the thighs.
+const HIP_CUT_ROW = 20;       // painted rows below the crotch where the hips end, standing...
+const SEAT_CUT_ROW = 3;       // ...and fully seated
+const SEAT_ROUND = 9;         // painted px: how far up the rounded corners reach
+const SEAT_INK = 3.5;         // painted px: the ink line along the edge
+const SEAT_INK_COLOR = "rgba(36, 27, 33, 0.9)";
+const cutHips = new WeakMap();
+
+function hipsCut(sprite, cutRow) {
+  if (!sprite) return null;
+  let cache = cutHips.get(sprite.canvas);
+  if (!cache) cutHips.set(sprite.canvas, (cache = new Map()));
+  const row = Math.min(Math.round(cutRow), sprite.canvas.height - 1);
+  if (cache.has(row)) return cache.get(row);
+  const { canvas, info } = sprite;
+  const out = makeCanvas(canvas.width, canvas.height);
+  const g = out.getContext("2d");
+  if (!g?.ellipse || !g.getImageData) return sprite; // a canvas that can't cut (the tests' stand-in)
+  g.drawImage(canvas, 0, 0);
+  g.globalCompositeOperation = "destination-in";
+  roundedEnd(g, canvas.width, canvas.height, row - SEAT_ROUND, paintedSpan(g, canvas.width, row - 1), false);
+  const entry = { canvas: out, info };
+  cache.set(row, entry);
+  return entry;
+}
+
+// Keeps (destination-in) what's above row `cy` (below it, if `top`) and a half ellipse past it
+// across the painted span, so the piece ends in a rounded edge; then inks that edge. With no span,
+// a straight cut.
+function roundedEnd(g, w, h, cy, span, top) {
+  g.fillStyle = "#000";
+  g.beginPath();
+  if (top) g.rect(0, cy, w, h - cy);
+  else g.rect(0, 0, w, cy);
+  if (!span) {
+    if (top) g.rect(0, cy - SEAT_ROUND, w, SEAT_ROUND);
+    else g.rect(0, cy, w, SEAT_ROUND);
+    g.fill();
+    return;
+  }
+  const cx = (span[0] + span[1]) / 2, a = (span[1] - span[0]) / 2 + 1;
+  const [a0, a1] = top ? [Math.PI, Math.PI * 2] : [0, Math.PI];
+  g.ellipse(cx, cy, a, SEAT_ROUND, 0, a0, a1);
+  g.fill();
+  g.globalCompositeOperation = "source-atop";
+  g.strokeStyle = SEAT_INK_COLOR;
+  g.lineWidth = SEAT_INK * 2; // half of it lies outside the cloth and is not drawn
+  g.beginPath();
+  g.ellipse(cx, cy, a, SEAT_ROUND, 0, a0, a1);
+  g.stroke();
+}
+
+// The first and last painted (alpha over half) columns of one row of a canvas, or null.
+function paintedSpan(g, w, row) {
+  if (!g.getImageData || row < 0) return null;
+  const d = g.getImageData(0, row, w, 1).data;
+  let lo = -1, hi = -1;
+  for (let x = 0; x < w; x++) if (d[x * 4 + 3] > 128) { if (lo < 0) lo = x; hi = x; }
+  return lo < 0 ? null : [lo, hi + 1];
+}
+
+// The thigh's ends. At the knee: on a straight leg it fades softly over the top of the shin (drawn
+// first), so the two read as one trouser leg; the more the knee bends, the more of the painted knee
+// it keeps, since a bent knee's front shows past the shin. At the top: the thigh is painted from the
+// waistband, which fades out (the hips under the legs show there; the band ends about 10 painted
+// rows above the hip joint, and a fade much lower left a see-through corner poking out past the
+// hip when the leg swings). A seated thigh keeps more of its top, as the seat behind the hip; with
+// both legs bent it ends in a rounded, inked edge there, like the hips.
+const KNEE_STEPS = 4;
+const SEAT_STEPS = 3;
+const THIGH_TOP = -5;         // painted rows from the hip joint where the top is gone, standing...
+const SEAT_TOP = -13;         // ...and fully seated
+const THIGH_TOP_FADE = 6;     // painted rows the top's fade takes
+const thighEnds = new WeakMap();
+
+function thighEnds2D(sprite, bend, seated, seatEdge = false) {
+  if (!sprite?.info?.end) return sprite;
+  const k = Math.round(clamp(bend / (Math.PI / 3), 0, 1) * KNEE_STEPS);
+  const st = Math.round(clamp(seated, 0, 1) * SEAT_STEPS);
+  const key = k * 10 + st + (seatEdge ? 100 : 0);
+  let cache = thighEnds.get(sprite.canvas);
+  if (!cache) thighEnds.set(sprite.canvas, (cache = new Map()));
+  if (cache.has(key)) return cache.get(key);
+  const { canvas, info } = sprite;
+  const out = makeCanvas(canvas.width, canvas.height);
+  const g = out.getContext("2d");
+  if (!g?.createLinearGradient || !g.ellipse) return sprite; // a canvas that can't fade (the tests' stand-in)
+  g.drawImage(canvas, 0, 0);
+  g.globalCompositeOperation = "destination-in";
+  const [px, py] = info.p, [ex, ey] = info.end;
+  const len = Math.hypot(ex, ey) || 1;
+  const ux = ex / len, uy = ey / len;
+  const fade = (x0, y0, x1, y1) => {
+    const grad = g.createLinearGradient(x0, y0, x1, y1);
+    grad.addColorStop(0, "rgba(0,0,0,0)");
+    grad.addColorStop(1, "rgba(0,0,0,1)");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, canvas.width, canvas.height);
+  };
+  const t = k / KNEE_STEPS;
+  const f0 = 14 * t, f1 = 10 + 10 * t; // painted px past the knee where the fade starts and ends
+  const kx = px + ex, ky = py + ey;
+  fade(kx + ux * f1, ky + uy * f1, kx + ux * f0, ky + uy * f0);
+  const s = st / SEAT_STEPS;
+  const t0 = THIGH_TOP + (SEAT_TOP - THIGH_TOP) * s; // painted rows from the hip joint
+  if (seatEdge) {
+    const cy = Math.round(py + t0 + SEAT_ROUND);
+    roundedEnd(g, canvas.width, canvas.height, cy, paintedSpan(g, canvas.width, cy), true);
+  } else {
+    fade(0, py + t0, 0, py + t0 + THIGH_TOP_FADE);
+  }
+  const entry = { canvas: out, info };
+  cache.set(key, entry);
+  return entry;
+}
+
 function drawHandOnForearm(ctx, handSp, foreFrame, scale, tuck, flipX) {
   if (!handSp || !foreFrame) return;
   const x = foreFrame.end.x - foreFrame.ux * tuck;
@@ -2073,9 +2203,22 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
     }
   };
 
+  // How far the hips bend (0 standing, 1 seated), in steps: sitting and crouching keep the seat.
+  // `seated` follows the more bent leg; the seat's clean edge only comes with both legs bent
+  // (sitting, crouching, bending to pick up), not with a running stride.
+  const legFlex = [rig.legL, rig.legR].map((leg) => {
+    const dx = leg.knee.x - leg.hip.x, dy = leg.knee.y - leg.hip.y;
+    return Math.acos(clamp(dy / (Math.hypot(dx, dy) || 1), -1, 1));
+  });
+  const seated = Math.round(smooth(0.55, 0.95, Math.max(...legFlex)) * 3) / 3;
+  const seatEdge = smooth(0.55, 0.95, Math.min(...legFlex)) > 1 / 6;
+
+  // A leg is drawn from the foot up: the shin, then the boot, then the thigh, whose soft end covers
+  // the top of the shin at the knee. The hips are under both legs (over them seated, from behind).
   const renderLeg = (leg, isFar) => {
     const dk = (isFar ? 0.84 : 1.0) * envBright;
-    const thKey = COLONIST_2D_MANIFEST.body[`thigh_${trouserKind}`] ? `thigh_${trouserKind}` : "thigh_work";
+    // the trail trousers' own thigh was painted facing the other way from every other leg piece
+    const thKey = trouserKind === "patched" ? "thigh_patched" : "thigh_work";
     const thigh = getTintedSprite2D("body", thKey, "trousers", pantsCol, null, null, dk, lightMode);
 
     const sdx = leg.ankle.x - leg.knee.x;
@@ -2083,6 +2226,8 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
     const sLen = Math.hypot(sdx, sdy) || 1;
     const ux = sdx / sLen, uy = sdy / sLen;
     const shinAng = Math.atan2(sdx, sdy);
+    const shaftAxisAng = Math.atan2(sdy, sdx) - Math.PI / 2;
+    const shinW = shinWidthMul * SHIN_FIT;
 
     if (bootKind === "riding") {
       const bKey = isBackT ? "boot_riding_NW" : "boot_riding_SE";
@@ -2090,64 +2235,63 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
       const shinTucked = getTintedSprite2D("body", "shin_tucked", "trousers", pantsCol, null, null, dk, lightMode)
         || getTintedSprite2D("body", "shin_work", "trousers", pantsCol, null, null, dk, lightMode);
 
-      const bootTop = {
-        x: leg.ankle.x + (leg.knee.x - leg.ankle.x) * 0.55,
-        y: leg.ankle.y + (leg.knee.y - leg.ankle.y) * 0.55,
-      };
-      const tuckEnd = {
-        x: leg.ankle.x + (leg.knee.x - leg.ankle.x) * 0.24,
-        y: leg.ankle.y + (leg.knee.y - leg.ankle.y) * 0.24,
-      };
+      // The boot is one size: it only shortens a little when the shin is seen end-on. (It used to be
+      // stretched to fit the shin, so it grew and shrank as the legs moved.)
+      const [bex, bey] = bootSp?.info?.end || [0, 86];
+      const along = RIDE_S * hScale * clamp(sLen / (SHIN_REST * hScale), 0.82, 1.0);
+      const reach = Math.min(Math.hypot(bex, bey) * along, sLen * 0.84);
+      const bootTop = { x: leg.ankle.x - ux * reach, y: leg.ankle.y - uy * reach };
+      const bootW = RIDE_S * hScale * (0.8 + 0.2 * shinWidthMul);
+      const tuckEnd = { x: leg.ankle.x - ux * reach * 0.45, y: leg.ankle.y - uy * reach * 0.45 };
+      const mouth = 23.5 * bootW; // half the boot top's width
 
-      const shaftAxisAng = Math.atan2(sdy, sdx) - Math.PI / 2;
       ctx.save();
-      ctx.translate(bootTop.x + (flipT ? -0.35 : 0.35), bootTop.y + 0.35);
+      ctx.translate(bootTop.x, bootTop.y + 0.35);
       ctx.rotate(shaftAxisAng);
       ctx.fillStyle = `rgba(${Math.round(38 * dk)}, ${Math.round(24 * dk)}, ${Math.round(17 * dk)}, 0.90)`;
       ctx.beginPath();
-      ctx.ellipse(0, 0, 3.65 * shinWidthMul, 1.35, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, mouth * 0.96, 1.35, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
 
-      drawBone(ctx, thigh, leg.hip, leg.knee, LIMB_S, flipT, thighWidthMul);
-      drawBone(ctx, shinTucked, leg.knee, tuckEnd, LIMB_S, flipT, shinWidthMul * 0.94);
+      drawBone(ctx, shinTucked, leg.knee, tuckEnd, LIMB_S, flipT, shinW);
 
       ctx.save();
       ctx.translate(bootTop.x, bootTop.y + 0.9);
       ctx.rotate(shaftAxisAng);
       ctx.fillStyle = "rgba(22, 14, 10, 0.26)";
       ctx.beginPath();
-      ctx.ellipse(0, 0, 3.4 * shinWidthMul, 1.45, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, mouth * 0.92, 1.45, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
 
-      if (bootSp?.info?.end) {
-        drawBone(ctx, bootSp, bootTop, leg.ankle, BOOT_S * 1.12, flipT, shinWidthMul * 0.98);
-      } else {
-        drawPart(ctx, bootSp, leg.ankle.x, leg.ankle.y, BOOT_S * 1.10 * shinWidthMul, BOOT_S * 1.10, -shinAng * 0.85, flipT);
-      }
+      if (bootSp?.info?.end) drawBone(ctx, bootSp, bootTop, leg.ankle, along, flipT, bootW / along);
+      else drawPart(ctx, bootSp, leg.ankle.x, leg.ankle.y, bootW, along, -shinAng * 0.85, flipT);
     } else {
       const bootSp = getTintedSprite2D("body", "boot_lace_front", null, null, null, null, dk, lightMode);
       const shin = getTintedSprite2D("body", "shin_work", "trousers", pantsCol, null, null, dk, lightMode);
-      const bS = BOOT_S * 1.12;
-      const bSx = bS * (0.65 + 0.35 * shinWidthMul);
+      const bS = LACE_S * hScale;
+      const bSx = bS * (0.8 + 0.2 * shinWidthMul);
       const bRot = -shinAng * 0.64 + leg.pitch * (flipT ? 0.22 : -0.22);
 
       drawPart(ctx, bootSp, leg.ankle.x, leg.ankle.y, bSx, bS, bRot, flipT);
 
-      const cuffEnd = { x: leg.ankle.x + ux * 1.35, y: leg.ankle.y + uy * 1.35 };
+      const cuffEnd = { x: leg.ankle.x - ux * 1.35, y: leg.ankle.y - uy * 1.35 };
       ctx.save();
       ctx.translate(cuffEnd.x + (flipT ? 0.5 : -0.5), cuffEnd.y + 0.55);
-      ctx.rotate(Math.atan2(sdy, sdx) - Math.PI / 2);
+      ctx.rotate(shaftAxisAng);
       ctx.fillStyle = "rgba(24, 16, 12, 0.25)";
       ctx.beginPath();
-      ctx.ellipse(0, 0, 3.7 * shinWidthMul, 1.3, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, 3.7 * shinW, 1.3, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
 
-      drawBone(ctx, thigh, leg.hip, leg.knee, LIMB_S, flipT, thighWidthMul);
-      drawBone(ctx, shin, leg.knee, cuffEnd, LIMB_S, flipT, shinWidthMul);
+      drawBone(ctx, shin, leg.knee, cuffEnd, LIMB_S, flipT, shinW);
     }
+    const tdx = leg.knee.x - leg.hip.x, tdy = leg.knee.y - leg.hip.y;
+    const tLen = Math.hypot(tdx, tdy) || 1;
+    const bend = Math.acos(clamp((tdx * ux + tdy * uy) / tLen, -1, 1));
+    drawBone(ctx, thighEnds2D(thigh, bend, seated, seatEdge), leg.hip, leg.knee, LIMB_S, flipT, thighWidthMul);
   };
 
   ctx.save();
@@ -2163,12 +2307,22 @@ export function drawIllustratedColonist2D(ctx, look = {}, pose = {}, rig, life) 
   // Layer 3: Far-Side Arm & Hand
   renderArm(farArm, true);
 
-  // Layer 4–5: Far Leg -> Tailored Pelvis (scaled by Hips & Height!) -> Near Leg + Footwear
-  renderLeg(legsSorted[0], true);
+  // Layer 4–5: the hips, then the far leg and the near leg. The hip piece hangs so its crotch is just
+  // below the hip joints (it used to hang 9 units lower, which made the legs look short). Seated and
+  // seen from behind, the hips are nearer than the thighs, which reach away: they go over the legs.
   const pelKey = isBackT ? "pelvis_NW" : "pelvis_SE";
   const pelSp = getTintedSprite2D("body", pelKey, "trousers", pantsCol, null, null, envBright, lightMode);
-  drawPart(ctx, pelSp, rig.pelvis.x, rig.pelvis.y - 4.4 * hScale, PELVIS_S * pelvisWidthMul, PELVIS_S * pelvisHeightMul, torsoRot * 0.35, flipT);
+  const crotchPx = PELVIS_CROTCH[isBackT ? "NW" : "SE"];
+  const hipY = (rig.legL.hip.y + rig.legR.hip.y) / 2;
+  const pelY = hipY + CROTCH_BELOW_HIP * hScale - crotchPx * PELVIS_S * pelvisHeightMul;
+  const drawHips = (sp) => drawPart(ctx, sp, rig.pelvis.x, pelY, PELVIS_S * pelvisWidthMul, PELVIS_S * pelvisHeightMul, torsoRot * 0.35, flipT);
+  const crotchRow = (pelSp?.info.p[1] ?? 0) + crotchPx;
+  const hips = pelSp && hipsCut(pelSp, crotchRow + HIP_CUT_ROW + (SEAT_CUT_ROW - HIP_CUT_ROW) * seated);
+  const hipsOnTop = isBackT && seatEdge;
+  if (hips && !hipsOnTop) drawHips(hips);
+  renderLeg(legsSorted[0], true);
   renderLeg(legsSorted[1], false);
+  if (hips && hipsOnTop) drawHips(hips);
 
   // Direction-Dependent Collar, Neck, Head & Modular Ear Occlusion:
   if (isBackH) {

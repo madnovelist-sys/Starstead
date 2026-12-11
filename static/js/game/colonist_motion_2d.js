@@ -168,11 +168,12 @@ export function buildColonistRig(look = {}, pose = {}) {
   const shoulderSl = ((look.shoulders ?? 50) - 50) * 0.048;
   const hipSl = ((look.hips ?? 50) - 50) * 0.046;
 
-  // ~7.2-Head Adult Proportions (head height ~17.2 units out of 124 total)
+  // Adult proportions, about 7.3 heads (head ~17.2 units out of ~126). The shins were 2.5 units
+  // shorter, which made the legs look short and the head big.
   const ankleBaseY = 6.8;
   const thighLen = 28.0;
-  const shinLen = 27.0;
-  const pelvisBaseY = 61.0;
+  const shinLen = 29.5;
+  const pelvisBaseY = 63.5;
   const waistOffY = female ? 15.0 : 14.0;
   const chestOffY = 26.2;
   const shoulderOffY = female ? 36.4 : 37.4;
